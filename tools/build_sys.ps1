@@ -20,7 +20,16 @@ try {
     # NV_FULL_WDDM=1 builds the full WDDM miniport (no `display-only` KMDOD feature).
     $extra = @()
     if ($env:NV_FULL_WDDM -eq "1") { $extra = @("--no-default-features") }
-    cargo build --release --manifest-path (Join-Path $KmdDir "Cargo.toml") @extra
+    # PS 5.1: see validate_all.ps1 Invoke-Step. Scope "Continue" to the native
+    # cargo call (its stderr progress must not terminate); the $LASTEXITCODE
+    # check below remains the verdict.
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        cargo build --release --manifest-path (Join-Path $KmdDir "Cargo.toml") @extra
+    } finally {
+        $ErrorActionPreference = $prevEAP
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build for kernel-wddm failed with exit code $LASTEXITCODE"
     }
