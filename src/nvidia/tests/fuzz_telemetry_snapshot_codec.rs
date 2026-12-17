@@ -7,11 +7,20 @@ use nv_win_core::gpu::chip_arch::ArchFamily;
 use nv_win_core::gpu::ecc_report::EccReport;
 use nv_win_core::gpu::nvml_policy_model::{policy_for, EccCounters};
 use nv_win_core::gpu::telemetry::{GpuTelemetrySnapshot, MemoryPoolUsage, MemoryUsage};
-use nv_win_core::gpu::telemetry_snapshot_codec::{
-    decode_snapshot_response, encode_snapshot_refusal, encode_snapshot_request,
-    encode_snapshot_response, parse_snapshot_request, DecodedSnapshotResponse,
-    TelemetrySnapshotPayload, GET_TELEMETRY_SNAPSHOT_REQUEST_SIZE,
-    GET_TELEMETRY_SNAPSHOT_RESPONSE_SIZE,
+use nv_win_core::gpu::telemetry_snapshot_codec::decode::{
+    decode_snapshot_response, DecodedSnapshotResponse,
+};
+use nv_win_core::gpu::telemetry_snapshot_codec::decode_sections::DECODED_SECTION_COUNT;
+use nv_win_core::gpu::telemetry_snapshot_codec::encode::encode_snapshot_response;
+use nv_win_core::gpu::telemetry_snapshot_codec::error::SnapshotRequestError;
+use nv_win_core::gpu::telemetry_snapshot_codec::request::{
+    encode_snapshot_refusal, encode_snapshot_request, parse_snapshot_request,
+};
+use nv_win_core::gpu::telemetry_snapshot_codec::snapshot_payload::{
+    PolicyLimits, TelemetrySnapshotPayload,
+};
+use nv_win_core::gpu::telemetry_snapshot_codec::wire_layout::{
+    GET_TELEMETRY_SNAPSHOT_REQUEST_SIZE, GET_TELEMETRY_SNAPSHOT_RESPONSE_SIZE,
 };
 
 struct XorShift(u64);
@@ -34,6 +43,12 @@ impl XorShift {
     fn below(&mut self, bound: usize) -> usize {
         (self.next_u64() % bound as u64) as usize
     }
+}
+
+#[test]
+fn codec_wire_sections_are_registered() {
+    let sections = DECODED_SECTION_COUNT;
+    assert_eq!(sections, 5);
 }
 
 fn sample_payload() -> TelemetrySnapshotPayload {
@@ -156,7 +171,7 @@ fn fuzz_decode_rejects_or_returns_without_panicking() {
         let _ = parse_snapshot_request(&corrupted);
     }
     let mut refusal = [0u8; 24];
-    let err = parse_snapshot_request(&req[..11]).unwrap_err();
+    let err: SnapshotRequestError = parse_snapshot_request(&req[..11]).unwrap_err();
     assert_eq!(encode_snapshot_refusal(err, &mut refusal), Ok(24));
     assert_eq!(
         decode_snapshot_response(&refusal),
@@ -300,7 +315,7 @@ fn fuzz_roundtrip_random_payloads() {
                 })
             },
             pcie_bandwidth_gbit_s: opt(&mut rng),
-            policy: nv_win_core::gpu::telemetry_snapshot_codec::PolicyLimits {
+            policy: PolicyLimits {
                 graphics_max_khz: opt(&mut rng),
                 memory_max_khz: opt(&mut rng),
                 sm_max_khz: opt(&mut rng),

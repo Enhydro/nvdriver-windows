@@ -3,11 +3,16 @@
 //! bugcheck meanings. Offline `[V]` only; no hardware/VM/KMD execution.
 
 use nv_win_core::gpu::power_lifecycle_model::LifecycleState;
-use nv_win_core::tdr_verdict::{
-    decode_klog_observations, decode_plan_lifecycle, decode_tdr_verdict,
-    decode_tdr_verdict_from_klog, explain_bugcheck, explain_restart_code, BugcheckEvent,
-    BugcheckKind, CollectReasonMeaning, Explanation, PlanLifecycle, RestartOutcome,
-    SchedulerViolation, TdrVerdict, UnknownCause, VerdictClassification, KLOG_RING_BYTES,
+use nv_win_core::tdr_verdict::bugcheck::{
+    explain_bugcheck, BugcheckEvent, BugcheckKind, SchedulerViolation,
+};
+use nv_win_core::tdr_verdict::explain::{
+    decode_plan_lifecycle, explain_restart_code, CollectReasonMeaning, Explanation, PlanLifecycle,
+    RestartOutcome, UnknownCause,
+};
+use nv_win_core::tdr_verdict::klog::{decode_klog_observations, KLOG_RING_BYTES};
+use nv_win_core::tdr_verdict::verdict::{
+    decode_tdr_verdict, decode_tdr_verdict_from_klog, TdrVerdict, VerdictClassification,
     KLOG_TRUNCATION_NOTE, NO_TDR_RECORD_NOTE,
 };
 
