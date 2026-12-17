@@ -277,6 +277,15 @@ pub fn vm_evidence(
         missing.join(","), repeated, top_spammers, anomalies.join(","), tags)
 }
 
+pub fn driver_health(assessment: &crate::driver_health::HealthAssessment) -> String {
+    let body = assessment.to_json();
+    let inner = body
+        .strip_prefix('{')
+        .and_then(|value| value.strip_suffix('}'))
+        .unwrap_or(&body);
+    format!("{{\"command\":\"driver\",\"action\":\"health\",\"ok\":true,{inner}}}\n")
+}
+
 pub fn adapters(values: &[AdapterInfo]) -> String {
     let items = values.iter().map(|v| format!(
         "{{\"adapter_id\":{},\"name\":{},\"driver_version\":{},\"branch\":{},\"vram_total_mb\":{},\"vram_free_mb\":{},\"pci_location\":{},\"rebar_state\":{},\"tcc_mode_state\":{},\"power_state\":{},\"nvenc_sessions_max\":{},\"feature_mask\":{},\"wddm_caps_mask\":{},\"cuda_api_version\":{},\"p2p_caps_mask\":{},\"cuda_uva_range\":{}}}",

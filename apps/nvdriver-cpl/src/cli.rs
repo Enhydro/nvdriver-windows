@@ -54,6 +54,12 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
             json,
         );
     }
+    if command == "driver" {
+        if out_path.is_some() {
+            return Err("--out is only supported by diag bundle".to_owned());
+        }
+        return driver_command(&filtered[1..], backend, json);
+    }
     if out_path.is_some() {
         return Err("--out is only supported by diag bundle".to_owned());
     }
@@ -497,6 +503,119 @@ fn profile_path_default() -> PathBuf {
         .join(PROFILE_FILE)
 }
 
+fn driver_command(
+    args: &[String],
+    backend: &mut dyn GpuControlBackend,
+    json: bool,
+) -> Result<String, String> {
+    const USAGE: &str = "usage: driver health [--scenario NAME] [--problem-code CODE] [--safe-boot normal|minimal|network|unknown] [--display-provider our_driver|basic|unknown|other:NAME] [--service-state running|stopped|disabled|absent|unknown] [--device-instance-id ID] [--json]";
+    if args.first().map(String::as_str) != Some("health") {
+        return Err(USAGE.to_owned());
+    }
+    if !backend.is_mock() {
+        return Err(
+            "driver health is available only with the mock backend (--mock); live SetupAPI/SCM/safe-boot reads are not wired"
+                .to_owned(),
+        );
+    }
+    let mut scenario = "healthy".to_owned();
+    let mut problem_override = None;
+    let mut safe_boot_override = None;
+    let mut display_override = None;
+    let mut service_override = None;
+    let mut device_instance_override = None;
+    let mut index = 1usize;
+    while let Some(argument) = args.get(index) {
+        match argument.as_str() {
+            "--scenario" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "--scenario requires a name".to_owned())?;
+                scenario = value.clone();
+                index += 2;
+            }
+            "--problem-code" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "--problem-code requires a code".to_owned())?;
+                problem_override = Some(crate::driver_health::parse_problem_code(value)?);
+                index += 2;
+            }
+            "--safe-boot" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "--safe-boot requires a mode".to_owned())?;
+                safe_boot_override = Some(crate::driver_health::SafeBootMode::parse(value)?);
+                index += 2;
+            }
+            "--display-provider" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "--display-provider requires a value".to_owned())?;
+                display_override = Some(crate::driver_health::DisplayProvider::parse(value)?);
+                index += 2;
+            }
+            "--service-state" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "--service-state requires a state".to_owned())?;
+                service_override = Some(crate::driver_health::ServiceState::parse(value)?);
+                index += 2;
+            }
+            "--device-instance-id" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "--device-instance-id requires a value".to_owned())?;
+                device_instance_override = Some(value.clone());
+                index += 2;
+            }
+            other => return Err(format!("unexpected driver health option {other:?}")),
+        }
+    }
+    let mut inputs = crate::driver_health::HealthInputs::mock_scenario(&scenario)?;
+    if let Some(value) = problem_override {
+        inputs.problem_code = Some(value);
+    }
+    if let Some(value) = safe_boot_override {
+        inputs.safe_boot = Some(value);
+    }
+    if let Some(value) = display_override {
+        inputs.display_provider = Some(value);
+    }
+    if let Some(value) = service_override {
+        inputs.service_state = Some(value);
+    }
+    if let Some(value) = device_instance_override {
+        inputs.device_instance_id = Some(value);
+    }
+    // Presence fields are injected inputs; reconcile only missing values from
+    // this read-only adapter enumeration so the mock backend is actually queried.
+    match backend.enumerate_adapters() {
+        Ok(adapters) => {
+            if inputs.backend_present.is_none() {
+                inputs.backend_present = Some(true);
+            }
+            if inputs.adapter_present.is_none() {
+                inputs.adapter_present = Some(!adapters.is_empty());
+            }
+        }
+        Err(_) => {
+            if inputs.backend_present.is_none() {
+                inputs.backend_present = Some(false);
+            }
+            if inputs.adapter_present.is_none() {
+                inputs.adapter_present = Some(false);
+            }
+        }
+    }
+    let assessment = inputs.assess();
+    if json {
+        Ok(crate::json::driver_health(&assessment))
+    } else {
+        Ok(assessment.lines().join("\n") + "\n")
+    }
+}
+
 fn diagnostic(
     args: &[String],
     backend: &mut dyn GpuControlBackend,
@@ -538,7 +657,9 @@ fn diagnostic(
         .map(PathBuf::from)
         .unwrap_or_else(profile_path_default);
     let profiles = load_profiles(&profile_path)?;
-    let bundle = crate::diagnostics::collect(backend, &profiles);
+    let inputs = crate::diagnostics_v3::DiagnosticsV3Inputs::default();
+    let bundle = crate::diagnostics_v3::DiagnosticsV3::collect(backend, &profiles, &inputs)
+        .render_redacted(&crate::diagnostics_v3::Redactor::default());
     if let Some(path) = out {
         std::fs::write(path, &bundle)
             .map_err(|error| format!("write {}: {error}", path.display()))?;
@@ -581,8 +702,9 @@ fn help() -> String {
         "  profiles set app EXE KEY VALUE",
         "  --profile-file PATH           select local profile persistence file",
         "  unlocks [ADAPTER_ID]          show supported-query and unavailable controls",
-        "  diag bundle [--out PATH]       export read-only JSON diagnostics",
+        "  diag bundle [--out PATH]       export redacted read-only JSON diagnostics (schema v3)",
         "  diag status ntstatus|nv_status CODE",
+        "  driver health [--scenario NAME] assess injected driver health (mock only, read-only)",
         "  tuning [show|check KEY=VALUE] inspect tuning state or validate a request",
         "  --mock                        select the deterministic offline mock backend",
         "",
@@ -1902,12 +2024,117 @@ mod tests {
         assert!(output.contains("\"telemetry\":["));
         assert!(output.contains("\"display_topology\":{"));
         assert!(output.contains("\"profiles\":{"));
-        assert!(output.contains("\"schema_version\":2"));
+        assert!(output.contains("\"schema_version\":3"));
+        assert!(output.contains("\"cp_version\":"));
+        assert!(output.contains("\"backend_kind\":\"mock\""));
         assert!(output.contains("\"ccd_adapters\":["));
         assert!(output.contains("\"unlocks\":[{\"adapter_id\":1536,"));
+        assert!(output.contains("\"os_build\":null"));
+        assert!(output.contains("\"driver_health\":null"));
+        assert!(output.contains("\"manifest\":{"));
+        assert!(output.contains("\"redactions_applied\":0"));
         let saved = std::fs::read_to_string(&path).unwrap();
         assert_eq!(saved, output);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn driver_health_cli_is_mock_only_read_only_and_typed() {
+        let mut backend = MockBackend::default();
+        let before = backend.tuning_state(0x0600).unwrap();
+        let text = run(&["driver".to_owned(), "health".to_owned()], &mut backend).unwrap();
+        assert!(text.contains(
+            "Driver health assessment (source: mock; read-only model; nothing was executed)"
+        ));
+        assert!(text.contains("State: driver_active"));
+        assert!(text.contains("Safe boot: normal (injected input"));
+        assert!(text.contains("registry read not performed"));
+        assert!(text.contains("Mutating actions taken: false; guidance only: true"));
+        let basic_text = run(
+            &[
+                "driver".to_owned(),
+                "health".to_owned(),
+                "--scenario".to_owned(),
+                "basic-display".to_owned(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(basic_text.contains("State: basic_display_fallback"));
+        assert!(basic_text.contains("copyable command (not executed): pnputil "));
+
+        let json = run(
+            &[
+                "driver".to_owned(),
+                "health".to_owned(),
+                "--scenario".to_owned(),
+                "basic-display".to_owned(),
+                "--json".to_owned(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(json.contains("\"command\":\"driver\""));
+        assert!(json.contains("\"action\":\"health\""));
+        assert!(json.contains("\"state\":\"basic_display_fallback\""));
+        assert!(json.contains("\"mutating_actions_taken\":false"));
+        assert!(json.contains("\"guidance_only\":true"));
+        assert!(json.contains("\"allow_driver_debug_in_safe_mode\":false"));
+        assert!(json.contains("basic_display_recovery"));
+        assert!(json.contains("pnputil /disable-device <device-instance-id>"));
+        assert_eq!(backend.tuning_state(0x0600).unwrap(), before);
+
+        let safe = run(
+            &[
+                "driver".into(),
+                "health".into(),
+                "--scenario".into(),
+                "safe-mode".into(),
+                "--problem-code".into(),
+                "22".into(),
+                "--json".into(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(safe.contains("\"state\":\"safe_mode_basic_display\""));
+        assert!(
+            safe.contains("\"safe_boot_detection\":\"injected_input_registry_read_not_performed\"")
+        );
+        assert!(safe.contains("safe_mode_do_not_debug"));
+        assert_eq!(backend.tuning_state(0x0600).unwrap(), before);
+
+        let override_safe = run(
+            &[
+                "driver".into(),
+                "health".into(),
+                "--safe-boot".into(),
+                "network".into(),
+                "--json".into(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(override_safe.contains("\"safe_boot\":\"network\""));
+        assert!(override_safe.contains("\"state\":\"safe_mode_driver_reported\""));
+        assert!(override_safe.contains("safe_mode_do_not_debug"));
+
+        assert!(run(
+            &[
+                "driver".into(),
+                "health".into(),
+                "--scenario".into(),
+                "nope".into()
+            ],
+            &mut backend
+        )
+        .is_err());
+        assert!(run(
+            &["driver".into(), "health".into(), "--bogus".into()],
+            &mut backend
+        )
+        .is_err());
+        assert!(run(&["driver".into()], &mut backend).is_err());
     }
 
     #[test]
