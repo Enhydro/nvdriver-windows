@@ -15,8 +15,9 @@
 
 use nv_win_core::gpu::display::present_queue_model::{
     decide_present, resolve_flip_queue, Hold, PresentDecision, PresentQueueContext, PresentReject,
-    PresentToken, QueueError, QueueWindow, DXGI_PRESENT_DO_NOT_SEQUENCE, DXGI_PRESENT_DO_NOT_WAIT,
-    DXGI_PRESENT_RESTART, MAX_FLIP_SYNC_INTERVAL, MAX_QUEUED_TOKENS,
+    PresentToken, QueueError, QueueResolution, QueueWindow, ResolvedFrame,
+    DXGI_PRESENT_DO_NOT_SEQUENCE, DXGI_PRESENT_DO_NOT_WAIT, DXGI_PRESENT_RESTART,
+    MAX_FLIP_SYNC_INTERVAL, MAX_QUEUED_TOKENS,
 };
 
 struct XorShift(u64);
@@ -60,23 +61,23 @@ fn random_window(rng: &mut XorShift) -> QueueWindow {
     w
 }
 
-fn oracle(
+fn oracle_precheck(
     window: &QueueWindow,
     request: PresentToken,
-    ctx: PresentQueueContext,
-) -> PresentDecision {
+    ctx: &PresentQueueContext,
+) -> Result<[u32; MAX_QUEUED_TOKENS], PresentDecision> {
     if request.sync_interval > MAX_FLIP_SYNC_INTERVAL {
-        return PresentDecision::Reject(PresentReject::InvalidSyncInterval);
+        return Err(PresentDecision::Reject(PresentReject::InvalidSyncInterval));
     }
     if ctx.max_pending == 0 || ctx.max_pending > MAX_QUEUED_TOKENS {
-        return PresentDecision::Reject(PresentReject::InvalidCapacity);
+        return Err(PresentDecision::Reject(PresentReject::InvalidCapacity));
     }
     let len = window.len();
     let mut intervals = [0u32; MAX_QUEUED_TOKENS];
     for (i, slot) in intervals.iter_mut().enumerate().take(len) {
         let interval = window.token(i).unwrap().sync_interval;
         if interval > MAX_FLIP_SYNC_INTERVAL {
-            return PresentDecision::Reject(PresentReject::InvalidQueueWindow);
+            return Err(PresentDecision::Reject(PresentReject::InvalidQueueWindow));
         }
         *slot = interval;
     }
@@ -85,32 +86,39 @@ fn oracle(
         .take(len.saturating_sub(1))
         .any(|&interval| interval == 0)
     {
-        return PresentDecision::Reject(PresentReject::NonCanonicalQueue);
+        return Err(PresentDecision::Reject(PresentReject::NonCanonicalQueue));
     }
-    if request.flags & DXGI_PRESENT_DO_NOT_SEQUENCE != 0 && !ctx.has_current_buffer {
-        return PresentDecision::DoNotSequenceIgnored;
+    Ok(intervals)
+}
+
+fn oracle_restart(len: usize, cancel: bool, full_screen: bool) -> PresentDecision {
+    if !full_screen {
+        return PresentDecision::Reject(PresentReject::RestartNotFullscreen);
     }
-    let cancel = request.sync_interval == 0;
-    if request.flags & DXGI_PRESENT_RESTART != 0 {
-        if !ctx.full_screen {
-            return PresentDecision::Reject(PresentReject::RestartNotFullscreen);
+    if len > 0 {
+        PresentDecision::DiscardQueued {
+            start: 0,
+            end: len,
+            cancel_remaining: cancel,
         }
-        return if len > 0 {
-            PresentDecision::DiscardQueued {
-                start: 0,
-                end: len,
-                cancel_remaining: cancel,
-            }
-        } else {
-            PresentDecision::Accept {
-                cancel_remaining: cancel,
-            }
-        };
+    } else {
+        PresentDecision::Accept {
+            cancel_remaining: cancel,
+        }
     }
+}
+
+fn oracle_queued(
+    len: usize,
+    intervals: &[u32; MAX_QUEUED_TOKENS],
+    request_flags: u32,
+    cancel: bool,
+    ctx: &PresentQueueContext,
+) -> PresentDecision {
     let discard_tail = len > 0 && intervals[len - 1] == 0;
     let remaining = len - usize::from(discard_tail);
     if remaining + 1 > ctx.max_pending {
-        return if request.flags & DXGI_PRESENT_DO_NOT_WAIT != 0 {
+        return if request_flags & DXGI_PRESENT_DO_NOT_WAIT != 0 {
             PresentDecision::DoNotWaitWouldStillDrawing
         } else {
             PresentDecision::WouldBlock
@@ -129,6 +137,68 @@ fn oracle(
     }
 }
 
+fn oracle(
+    window: &QueueWindow,
+    request: PresentToken,
+    ctx: PresentQueueContext,
+) -> PresentDecision {
+    let intervals = match oracle_precheck(window, request, &ctx) {
+        Ok(intervals) => intervals,
+        Err(decision) => return decision,
+    };
+    if request.flags & DXGI_PRESENT_DO_NOT_SEQUENCE != 0 && !ctx.has_current_buffer {
+        return PresentDecision::DoNotSequenceIgnored;
+    }
+    let cancel = request.sync_interval == 0;
+    if request.flags & DXGI_PRESENT_RESTART != 0 {
+        return oracle_restart(window.len(), cancel, ctx.full_screen);
+    }
+    oracle_queued(window.len(), &intervals, request.flags, cancel, &ctx)
+}
+
+fn check_kept_frame(tok: PresentToken, frame: ResolvedFrame) {
+    assert_eq!(frame.token, tok.token);
+    assert_eq!(frame.sync_interval, tok.sync_interval);
+    assert_eq!(frame.flags, tok.flags);
+    if tok.sync_interval == 0 {
+        assert_eq!(frame.hold, Hold::UntilNewPresent);
+        assert!(!frame.truncated);
+        return;
+    }
+    match frame.hold {
+        Hold::AtLeastVblanks(n) => {
+            assert!((1..=4).contains(&n));
+            if frame.truncated {
+                assert_eq!(n, 1);
+                assert!(tok.sync_interval > 1);
+                assert_eq!(frame.hold, Hold::AtLeastVblanks(1));
+            } else {
+                assert_eq!(u32::from(n), tok.sync_interval);
+            }
+        }
+        Hold::UntilNewPresent => panic!("non-zero interval became until-new"),
+    }
+}
+
+fn check_kept_frames(window: &QueueWindow, r: &QueueResolution) -> usize {
+    let len = window.len();
+    let mut expected_kept = 0usize;
+    for i in 0..len {
+        let tok = window.token(i).unwrap();
+        let discarded = i + 1 < len && tok.sync_interval == 0;
+        assert_eq!(
+            (r.discarded_mask >> i) & 1 == 1,
+            discarded,
+            "discard bit {i}"
+        );
+        if !discarded {
+            check_kept_frame(tok, r.frames[expected_kept].unwrap());
+            expected_kept += 1;
+        }
+    }
+    expected_kept
+}
+
 fn check_resolution(window: &QueueWindow) {
     let len = window.len();
     let invalid = (0..len).any(|i| window.token(i).unwrap().sync_interval > MAX_FLIP_SYNC_INTERVAL);
@@ -145,46 +215,7 @@ fn check_resolution(window: &QueueWindow) {
         "mask/count agree"
     );
     assert_eq!(r.discarded_mask >> len, 0, "no bits beyond input");
-    let mut expected_kept = 0usize;
-    for i in 0..len {
-        let tok = window.token(i).unwrap();
-        let discarded = i + 1 < len && tok.sync_interval == 0;
-        assert_eq!(
-            (r.discarded_mask >> i) & 1 == 1,
-            discarded,
-            "discard bit {i}"
-        );
-        if !discarded {
-            let frame = r.frames[expected_kept].unwrap();
-            assert_eq!(frame.token, tok.token);
-            assert_eq!(frame.sync_interval, tok.sync_interval);
-            assert_eq!(frame.flags, tok.flags);
-            if tok.sync_interval == 0 {
-                assert_eq!(frame.hold, Hold::UntilNewPresent);
-                assert!(!frame.truncated);
-            } else {
-                match frame.hold {
-                    Hold::AtLeastVblanks(n) => {
-                        assert!((1..=4).contains(&n));
-                        if frame.truncated {
-                            assert_eq!(n, 1);
-                            assert!(tok.sync_interval > 1);
-                        } else {
-                            assert_eq!(u32::from(n), tok.sync_interval);
-                        }
-                    }
-                    Hold::UntilNewPresent => {
-                        panic!("non-zero interval became until-new")
-                    }
-                }
-                if frame.truncated {
-                    assert_eq!(frame.hold, Hold::AtLeastVblanks(1));
-                }
-            }
-            expected_kept += 1;
-        }
-    }
-    assert_eq!(expected_kept, r.len);
+    assert_eq!(check_kept_frames(window, &r), r.len);
     for (i, frame) in r.frames.iter().enumerate().skip(r.len) {
         assert_eq!(*frame, None, "tail slot {i} empty");
     }
