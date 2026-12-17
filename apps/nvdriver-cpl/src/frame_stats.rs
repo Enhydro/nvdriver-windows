@@ -167,7 +167,7 @@ pub fn estimate(stamps: &[FrameStamp]) -> FrameStats {
         Some(round_three(count * 1_000_000_000.0 / total_ns as f64))
     };
 
-    let slow_count = ((intervals.len() + 99) / 100).max(1);
+    let slow_count = intervals.len().div_ceil(100).max(1);
     let slow_sum: u128 = sorted
         .iter()
         .rev()

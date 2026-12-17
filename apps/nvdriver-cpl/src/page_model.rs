@@ -2577,7 +2577,7 @@ mod tests {
         let topology = sample_topology();
         let profiles = ProfileSet::default();
         let pages: Vec<(&str, PageModel)> = vec![
-            ("System Info", system_info_page(&[adapter.clone()], None, false)),
+            ("System Info", system_info_page(std::slice::from_ref(&adapter), None, false)),
             ("Live Telemetry", telemetry_page(Some(telemetry), None, false)),
             (
                 "GPU Status",

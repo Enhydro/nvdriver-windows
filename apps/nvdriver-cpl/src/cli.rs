@@ -790,7 +790,7 @@ fn driver_plan_command(
         Ok(crate::json::driver_plan(
             action,
             &plan,
-            &health.source.label(),
+            health.source.label(),
         ))
     } else {
         Ok(plan.lines().join("\n") + "\n")

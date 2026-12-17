@@ -108,7 +108,7 @@ fn rollback_requires_designated_backup_not_just_an_older_package() {
     let mut loaded = package("oem43.inf", Some(2));
     loaded.is_loaded = true;
     let older = package("oem42.inf", Some(1));
-    assert!(!rollback_available(&loaded, &[older.clone()]));
+    assert!(!rollback_available(&loaded, std::slice::from_ref(&older)));
     assert!(!rollback_available(&loaded, &[]));
 
     loaded.rollback_backup_designated = true;
@@ -160,7 +160,8 @@ fn non_highest_ranked_install_explains_it_will_not_take_effect() {
         .iter()
         .any(|line| line.contains("No supplied same-provider package has a higher reported rank")));
     let unknown_rank = package("oem44.inf", None);
-    let unknown_plan = plan_install_with_inventory(&unknown_rank, &[unknown_rank.clone()]);
+    let unknown_plan =
+        plan_install_with_inventory(&unknown_rank, std::slice::from_ref(&unknown_rank));
     assert!(unknown_plan
         .explanation
         .iter()
