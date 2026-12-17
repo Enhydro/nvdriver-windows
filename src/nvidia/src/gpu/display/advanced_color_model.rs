@@ -10,22 +10,35 @@
 //!
 //! Public contract citations (`[D]`, Microsoft Learn pages fetched
 //! 2026-12-16):
-//! - `DXGI_COLOR_SPACE_TYPE` numeric values (`dxgicommon.h`) including
+//! - `DXGI_COLOR_SPACE_TYPE`:
+//!   <https://learn.microsoft.com/en-us/windows/win32/api/dxgicommon/ne-dxgicommon-dxgi_color_space_type>
+//!   numeric values (`dxgicommon.h`) including
 //!   `RGB_FULL_G22_NONE_P709 = 0`, `RGB_FULL_G2084_NONE_P2020 = 12`,
 //!   `YCBCR_STUDIO_G2084_LEFT_P2020 = 13`,
 //!   `YCBCR_STUDIO_G2084_TOPLEFT_P2020 = 16`,
 //!   `YCBCR_STUDIO_GHLG_TOPLEFT_P2020 = 18`,
 //!   `YCBCR_FULL_GHLG_TOPLEFT_P2020 = 19`; `RESERVED = 4`.
-//! - `MFVideoPrimaries`: `BT709 = 2`, `SMPTE170M = 5`, `BT2020 = 9`.
-//! - `MFVideoTransferFunction`: `709 = 5`, `2084 = 15`, `HLG = 16`.
-//! - `MFVideoTransferMatrix`: `BT709 = 1`, `BT601 = 2`,
-//!   `BT2020_10 = 4`, `BT2020_12 = 5`.
-//! - `MFNominalRange`: `0_255 = 1`, `16_235 = 2`.
-//! - `MFVideoChromaSubsampling` flags: `Unknown = 0`,
+//! - `MFVideoPrimaries`
+//!   (<https://learn.microsoft.com/en-us/windows/win32/api/mfobjects/ne-mfobjects-mfvideoprimaries>):
+//!   `BT709 = 2`, `SMPTE170M = 5`, `BT2020 = 9`.
+//! - `MFVideoTransferFunction`
+//!   (<https://learn.microsoft.com/en-us/windows/win32/api/mfobjects/ne-mfobjects-mfvideotransferfunction>):
+//!   `709 = 5`, `2084 = 15`, `HLG = 16`.
+//! - `MFVideoTransferMatrix`
+//!   (<https://learn.microsoft.com/en-us/windows/win32/api/mfobjects/ne-mfobjects-mfvideotransfermatrix>):
+//!   `BT709 = 1`, `BT601 = 2`, `BT2020_10 = 4`, `BT2020_12 = 5`.
+//! - `MFNominalRange`
+//!   (<https://learn.microsoft.com/en-us/windows/win32/api/mfobjects/ne-mfobjects-mfnominalrange>):
+//!   `0_255 = 1`, `16_235 = 2`.
+//! - `MFVideoChromaSubsampling`
+//!   (<https://learn.microsoft.com/en-us/windows/win32/api/mfobjects/ne-mfobjects-mfvideochromasubsampling>):
+//!   `Unknown = 0`,
 //!   `MPEG2 = Horizontally_Cosited | Vertically_AlignedChromaPlanes = 5`,
 //!   `Cosited = 0x7`; `MF_MT_VIDEO_CHROMA_SITING` is a bitwise OR of
 //!   these flags (LEFT maps to MPEG2/5, TOPLEFT to Cosited/7).
-//! - `MFVideoFormat_P010` subtype GUID from mfapi.h
+//! - Video subtype GUIDs
+//!   (<https://learn.microsoft.com/en-us/windows/win32/medfound/video-subtype-guids>):
+//!   `MFVideoFormat_P010` from mfapi.h
 //!   `{30313050-0000-0010-8000-00AA00389B71}` (4:2:0 planar, 10-bit);
 //!   `MFVideoFormat_NV12` `{3231564E-0000-0010-8000-00AA00389B71}`
 //!   (4:2:0 planar, 8-bit).
@@ -57,31 +70,57 @@ pub const DXGI_COLOR_SPACE_YCBCR_FULL_GHLG_TOPLEFT_P2020_CODE: u32 = 19;
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DxgiColorSpace {
+    /// RGB full-range, G22, BT.709 primaries (`DXGI_COLOR_SPACE_TYPE` 0).
     RgbFullG22NoneP709 = 0,
+    /// RGB full-range, G10 (scRGB), BT.709 primaries (1).
     RgbFullG10NoneP709 = 1,
+    /// RGB studio-range, G22, BT.709 primaries (2).
     RgbStudioG22NoneP709 = 2,
+    /// RGB studio-range, G22, BT.2020 primaries (3).
     RgbStudioG22NoneP2020 = 3,
+    /// Reserved enum value; never produced by this model (4).
     Reserved = 4,
+    /// YCbCr full-range, G22, BT.709 primaries with BT.601 matrix (5).
     YcbcrFullG22NoneP709X601 = 5,
+    /// YCbCr studio-range, G22, LEFT siting, BT.601 primaries (6).
     YcbcrStudioG22LeftP601 = 6,
+    /// YCbCr full-range, G22, LEFT siting, BT.601 primaries (7).
     YcbcrFullG22LeftP601 = 7,
+    /// YCbCr studio-range, G22, LEFT siting, BT.709 primaries (8).
     YcbcrStudioG22LeftP709 = 8,
+    /// YCbCr full-range, G22, LEFT siting, BT.709 primaries (9).
     YcbcrFullG22LeftP709 = 9,
+    /// YCbCr studio-range, G22, LEFT siting, BT.2020 primaries (10).
     YcbcrStudioG22LeftP2020 = 10,
+    /// YCbCr full-range, G22, LEFT siting, BT.2020 primaries (11).
     YcbcrFullG22LeftP2020 = 11,
+    /// RGB full-range, G2084 (PQ), BT.2020 primaries (12).
     RgbFullG2084NoneP2020 = 12,
+    /// YCbCr studio-range, G2084, LEFT siting, BT.2020 primaries (13).
     YcbcrStudioG2084LeftP2020 = 13,
+    /// RGB studio-range, G2084, BT.2020 primaries (14).
     RgbStudioG2084NoneP2020 = 14,
+    /// YCbCr studio-range, G22, TOPLEFT siting, BT.2020 primaries (15).
     YcbcrStudioG22TopLeftP2020 = 15,
+    /// YCbCr studio-range, G2084, TOPLEFT siting, BT.2020 primaries (16).
     YcbcrStudioG2084TopLeftP2020 = 16,
+    /// RGB full-range, G22, BT.2020 primaries (17).
     RgbFullG22NoneP2020 = 17,
+    /// YCbCr studio-range, GHLG, TOPLEFT siting, BT.2020 primaries (18).
     YcbcrStudioGHLGTopLeftP2020 = 18,
+    /// YCbCr full-range, GHLG, TOPLEFT siting, BT.2020 primaries (19).
     YcbcrFullGHLGTopLeftP2020 = 19,
+    /// RGB studio-range, G24, BT.709 primaries (20).
     RgbStudioG24NoneP709 = 20,
+    /// RGB studio-range, G24, BT.2020 primaries (21).
     RgbStudioG24NoneP2020 = 21,
+    /// YCbCr studio-range, G24, LEFT siting, BT.709 primaries (22).
     YcbcrStudioG24LeftP709 = 22,
+    /// YCbCr studio-range, G24, LEFT siting, BT.2020 primaries (23).
     YcbcrStudioG24LeftP2020 = 23,
+    /// YCbCr studio-range, G24, TOPLEFT siting, BT.2020 primaries (24).
     YcbcrStudioG24TopLeftP2020 = 24,
+    /// Custom color definition (`DXGI_COLOR_SPACE_CUSTOM`).
     Custom = 0xffff_ffff,
 }
 
@@ -125,8 +164,11 @@ impl DxgiColorSpaceSet {
 /// Logical color primaries of the model/content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Primaries {
+    /// ITU-R BT.601 / SMPTE 170M primaries.
     Bt601,
+    /// ITU-R BT.709 / sRGB primaries.
     Bt709,
+    /// ITU-R BT.2020 primaries.
     Bt2020,
 }
 
@@ -144,34 +186,48 @@ pub enum Eotf {
 /// Nominal range of the model/content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NominalRange {
+    /// Full range (0..255 / 0..1023).
     Full,
+    /// Studio/video range (16..235 / 64..940).
     Studio,
 }
 
 /// Chroma siting of the model/content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChromaSiting {
+    /// No chroma siting declared (RGB/no siting).
     None,
+    /// Video/MPEG2 siting (horizontal luma alignment, vertical midpoint).
     Left,
+    /// Top-left co-sited chroma (UHD Blu-ray/P010 convention).
     TopLeft,
 }
 
 /// Bits per color of the mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BitsPerColor {
+    /// 8 bits per color channel.
     Bpc8,
+    /// 10 bits per color channel.
     Bpc10,
+    /// 12 bits per color channel.
     Bpc12,
 }
 
 /// Input to the Advanced-Color decision model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AdvancedColorInput {
+    /// Sink HDR/colorimetry facts decoded by `hdr_static_model`.
     pub sink: SinkHdrInfo,
+    /// Content/model color primaries.
     pub primaries: Primaries,
+    /// Content/model transfer function.
     pub eotf: Eotf,
+    /// Content/model nominal range.
     pub range: NominalRange,
+    /// Content/model chroma siting.
     pub siting: ChromaSiting,
+    /// Display mode bits per color channel.
     pub bits_per_color: BitsPerColor,
 }
 
@@ -179,8 +235,11 @@ pub struct AdvancedColorInput {
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MfVideoPrimaries {
+    /// `MFVideoPrimaries_BT709`.
     Bt709 = 2,
+    /// `MFVideoPrimaries_SMPTE170M` (BT.601).
     Smpte170M = 5,
+    /// `MFVideoPrimaries_BT2020`.
     Bt2020 = 9,
 }
 
@@ -195,8 +254,11 @@ impl MfVideoPrimaries {
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MfVideoTransferFunction {
+    /// `MFVideoTransFunc_709` (SDR/G22 family).
     Bt709 = 5,
+    /// `MFVideoTransFunc_2084` (PQ).
     Smpte2084 = 15,
+    /// `MFVideoTransFunc_HLG`.
     Hlg = 16,
 }
 
@@ -211,9 +273,13 @@ impl MfVideoTransferFunction {
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MfVideoTransferMatrix {
+    /// `MFVideoTransferMatrix_BT709`.
     Bt709 = 1,
+    /// `MFVideoTransferMatrix_BT601`.
     Bt601 = 2,
+    /// `MFVideoTransferMatrix_BT2020_10`.
     Bt2020_10 = 4,
+    /// `MFVideoTransferMatrix_BT2020_12`.
     Bt2020_12 = 5,
 }
 
@@ -228,7 +294,9 @@ impl MfVideoTransferMatrix {
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MfNominalRange {
+    /// `MFNominalRange_0_255`.
     Full = 1,
+    /// `MFNominalRange_16_235`.
     Studio = 2,
 }
 
@@ -264,10 +332,14 @@ impl MfVideoSubtype {
     }
 }
 
-/// `MF_MT_VIDEO_CHROMA_SITING` attribute values used by the model.
+/// `MF_MT_VIDEO_CHROMA_SITING` value for unknown/no siting.
 pub const MF_VIDEO_CHROMA_SITING_UNKNOWN: u32 = 0x0;
-pub const MF_VIDEO_CHROMA_SITING_LEFT: u32 = 0x5; // MPEG2 = H cosited | V aligned planes
-pub const MF_VIDEO_CHROMA_SITING_TOPLEFT: u32 = 0x7; // Cosited = H | V | aligned planes
+/// `MF_MT_VIDEO_CHROMA_SITING` value for LEFT/MPEG2 siting
+/// (`Horizontally_Cosited | Vertically_AlignedChromaPlanes`).
+pub const MF_VIDEO_CHROMA_SITING_LEFT: u32 = 0x5;
+/// `MF_MT_VIDEO_CHROMA_SITING` value for TOPLEFT/Cosited siting
+/// (`Horizontally_Cosited | Vertically_Cosited | Vertically_AlignedChromaPlanes`).
+pub const MF_VIDEO_CHROMA_SITING_TOPLEFT: u32 = 0x7;
 
 /// Decision result: supported DXGI color spaces plus MF color mapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
