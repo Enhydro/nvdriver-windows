@@ -13,25 +13,19 @@ This guide documents the planned developer prerequisites, build toolchain, test-
 - **Visual Studio 2022 Build Tools** (Desktop development with C++ linker/SDK tools required by the WDK)
 - **Windows Driver Kit (WDK)** matching your target Windows SDK (e.g., `10.0.26100`)
 - **LLVM / Clang** (required by `bindgen` inside `windows-drivers-rs`)
-- **Rust toolchain** (`rustup`, MSVC target `x86_64-pc-windows-msvc`) + **`cargo-wdk`** (planned; the current gate builds with plain `cargo build` via `tools/build_sys.ps1` — see [WINDOWS_HOST_RESUME_GUIDE.md](WINDOWS_HOST_RESUME_GUIDE.md) §2)
+- **Rust toolchain** (`rustup`, MSVC target `x86_64-pc-windows-msvc`); **`cargo-wdk`** is planned but **not invoked by the current gate** — `tools\build_sys.ps1` builds the `.sys` with plain `cargo build --release` (see [WINDOWS_HOST_RESUME_GUIDE.md](WINDOWS_HOST_RESUME_GUIDE.md) §2)
 
 ---
 
-## 2. Offline Verification (Safe on Any Machine)
+## 2. Offline Verification (Host-Safe, Nothing Loaded)
 
-All host checks run completely offline without Administrator privileges or loading a kernel driver:
-
-```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-```
-
-The one-command gate runs the checks above plus the kernel-crate format check, INF lint, the `.sys` build (`tools/build_sys.ps1`), and the PE hygiene gate:
+All host checks run completely offline without Administrator privileges or loading a kernel driver. The canonical gate is `tools\validate_all.ps1` (Windows PowerShell):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\validate_all.ps1
 ```
+
+It runs seven steps in order and throws on the first failure: `cargo fmt --all -- --check` (workspace), `cargo fmt --manifest-path kernel-wddm\Cargo.toml --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `python tools\check_inf_lint.py packaging\inf\nvdriver_wddm.inf`, `tools\build_sys.ps1` (builds `target\wddm\nvdriver_wddm.sys` via plain `cargo build --release`), and `python tools\check_kernel_module.py target\wddm\nvdriver_wddm.sys` plus `python tests\kernel-module-gate\test_pe_gate_cases.py -v`. Success prints `=== ALL 7/7 VALIDATION GATES PASSED ===`.
 
 ---
 
@@ -44,9 +38,9 @@ Never install early-bring-up kernel drivers on a primary machine. Use a disposab
    bcdedit /set testsigning on
    bcdedit /debug on
    ```
-2. Build the WDDM driver (`nvdriver_wddm.sys`) via `tools/build_sys.ps1` (plain `cargo build --release` on `kernel-wddm`; `cargo-wdk` is documented-planned and not invoked by the current gate), then stage and test-sign the package (`nvdriver_wddm.inf`, `nvdriver_wddm.cat`) via `tools/package_driver.ps1 -Sign` (see [WINDOWS_HOST_RESUME_GUIDE.md](WINDOWS_HOST_RESUME_GUIDE.md) §3.1).
+2. Build the driver with `tools\validate_all.ps1` / `tools\build_sys.ps1` (plain `cargo build --release`; `cargo-wdk` is not invoked by the current gate), then stage and test-sign the package (`nvdriver_wddm.sys`, `nvdriver_wddm.inf`, and `nvdriver_wddm.cat` when WDK `inf2cat.exe` is present) via `powershell -NoProfile -ExecutionPolicy Bypass -File tools\package_driver.ps1 -Sign` (see [WINDOWS_HOST_RESUME_GUIDE.md](WINDOWS_HOST_RESUME_GUIDE.md) §3.1).
 3. Install the test certificate into the VM's Local Machine `Trusted Root Certification Authorities` and `Trusted Publishers` stores.
-4. Install via `pnputil`:
+4. Install via `pnputil` (from `target\package`):
    ```powershell
    pnputil /add-driver nvdriver_wddm.inf /install
    ```
