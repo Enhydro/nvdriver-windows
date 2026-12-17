@@ -564,3 +564,400 @@ mod tests {
         assert_packet(&w[16..18], &[(0x0260, 0)]);
     }
 }
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    // source: clca7e.h:863–875 (pre-shifted target bits 3:2), nvkms-evo4.c
+    const DMA_ISO: u32 = 0xbeef_0001;
+    const DMA_BASE: u64 = 0x1000_0000;
+    const SURFACE_VA: u64 = 0x2_1234_5600;
+    const SURFACE_OFFSET: u64 = SURFACE_VA - DMA_BASE;
+    const APERTURE: u32 = evo_window::CA7E_APERTURE_PHYSICAL_PCI_COHERENT;
+
+    const AMPERE_ARCH: ScanoutArch = ScanoutArch::Ampere {
+        context_dma_iso: DMA_ISO,
+        context_dma_base: DMA_BASE,
+    };
+    const BLACKWELL_ARCH: ScanoutArch = ScanoutArch::Blackwell { aperture: APERTURE };
+
+    fn base_mode(generation: evo_core::Generation) -> ModeTiming {
+        ModeTiming {
+            core: evo_core::CoreModeset {
+                generation,
+                head: 1,
+                sor: 2,
+                sor_protocol: 8,
+                display_id: 4,
+                window: 2,
+                window_format_usage_bounds: u32::MAX,
+                window_usage_bounds: 0x0012_0000,
+                control_or: 0x41,
+                head_control: 0,
+                output_scaler: 0x11,
+                output_adjust_x: 0,
+                output_adjust_y: 0,
+                update_flags: 1,
+                timing: evo_core::RasterTiming {
+                    active_width: 1920,
+                    active_height: 1080,
+                    total_width: 2200,
+                    total_height: 1125,
+                    h_sync_end: 43,
+                    v_sync_end: 4,
+                    h_blank_end: 191,
+                    v_blank_end: 40,
+                    h_blank_start: 2111,
+                    v_blank_start: 1120,
+                    pixel_clock_khz: 148_500,
+                },
+            },
+            window_control: 0,
+            window_update_flags: 1,
+        }
+    }
+
+    fn base_surface() -> SurfaceDesc {
+        SurfaceDesc {
+            gpu_va: SURFACE_VA,
+            pitch_bytes: 7680,
+            width: 1920,
+            height: 1080,
+            format: SurfaceFormat::Xrgb8888,
+        }
+    }
+
+    fn window_surface(mode: &ModeTiming, surface: &SurfaceDesc) -> evo_window::XrgbSurface {
+        let t = mode.core.timing;
+        evo_window::XrgbSurface {
+            width: surface.width,
+            height: surface.height,
+            crop_width: surface.width,
+            crop_height: surface.height,
+            output_width: t.active_width,
+            output_height: t.active_height,
+            pitch_bytes: surface.pitch_bytes,
+            control: mode.window_control,
+            update_flags: mode.window_update_flags,
+        }
+    }
+
+    fn method_value(words: &[u32], method: u32) -> Option<u32> {
+        let pairs = words.as_chunks::<2>().0;
+        for pair in pairs {
+            let [hdr, val] = *pair;
+            if hdr & 0x3ffc == method & 0x3ffc {
+                return Some(val);
+            }
+        }
+        None
+    }
+
+    fn assert_plan_err(
+        arch: ScanoutArch,
+        mode: &ModeTiming,
+        surface: &SurfaceDesc,
+        core_cap: usize,
+        win_cap: usize,
+        expected: ScanoutPlanError,
+    ) {
+        let mut core = [0xdead_beefu32; 48];
+        let mut win = [0xcafebabeu32; 24];
+        let result = plan_scanout(
+            arch,
+            mode,
+            surface,
+            &mut core[..core_cap],
+            &mut win[..win_cap],
+        );
+        assert_eq!(result, Err(expected));
+        assert!(core.iter().all(|&w| w == 0xdead_beef));
+        assert!(win.iter().all(|&w| w == 0xcafebabe));
+    }
+
+    #[test]
+    fn boundary_sweep_matches_direct_encoders_and_preserves_tails() {
+        // [A] Open class headers: clc67d.h:59-66 (method count bit 18,
+        // offset 13:2), clca7d.h:59-66 (offset 15:2), clc67e.h/clca7e.h
+        // window packet. [V] Verify every head/window/SOR boundary pair
+        // through the planner against the direct encoders and pin tails.
+        assert_eq!(MAX_CORE_DWORDS, 44);
+        assert_eq!(MAX_WINDOW_DWORDS, 20);
+        for (generation, arch) in [
+            (evo_core::Generation::Ampere, AMPERE_ARCH),
+            (evo_core::Generation::Blackwell, BLACKWELL_ARCH),
+        ] {
+            let is_blackwell = generation == evo_core::Generation::Blackwell;
+            for head in 0..8u8 {
+                for window in 0..32u8 {
+                    for sor in [0u8, 1, 7, 15, 255] {
+                        let mut mode = base_mode(generation);
+                        mode.core.head = head;
+                        mode.core.window = window;
+                        mode.core.sor = sor;
+                        let surface = base_surface();
+                        let mut core = [0xdead_beefu32; 48];
+                        let mut win = [0xcafebabeu32; 24];
+                        let plan = match plan_scanout(arch, &mode, &surface, &mut core, &mut win) {
+                            Ok(p) => p,
+                            Err(e) => panic!("unexpected planner error {e:?}"),
+                        };
+                        assert_eq!(plan.core_dwords, if is_blackwell { 44 } else { 40 });
+                        assert_eq!(plan.window_dwords, 20);
+
+                        let mut direct_core = [0u32; MAX_CORE_DWORDS];
+                        let core_n =
+                            match evo_core::encode_core_modeset(&mut direct_core, &mode.core) {
+                                Ok(n) => n,
+                                Err(e) => panic!("unexpected core error {e:?}"),
+                            };
+                        assert_eq!(core_n, plan.core_dwords);
+                        assert_eq!(
+                            core.get(..plan.core_dwords),
+                            direct_core.get(..core_n),
+                            "core head={head} window={window} sor={sor}"
+                        );
+                        assert!(core
+                            .get(plan.core_dwords..)
+                            .is_some_and(|tail| tail.iter().all(|&w| w == 0xdead_beef)));
+                        assert!(win
+                            .get(plan.window_dwords..)
+                            .is_some_and(|tail| tail.iter().all(|&w| w == 0xcafebabe)));
+
+                        let surf = window_surface(&mode, &surface);
+                        let mut direct_win = [0u32; MAX_WINDOW_DWORDS];
+                        let win_n = match arch {
+                            ScanoutArch::Ampere { .. } => {
+                                evo_window::encode_window_flip_pre_blackwell(
+                                    &mut direct_win,
+                                    &surf,
+                                    DMA_ISO,
+                                    SURFACE_OFFSET,
+                                )
+                            }
+                            ScanoutArch::Blackwell { .. } => {
+                                evo_window::encode_window_flip_blackwell(
+                                    &mut direct_win,
+                                    &surf,
+                                    SURFACE_VA,
+                                    APERTURE,
+                                )
+                            }
+                        };
+                        let win_n = match win_n {
+                            Ok(n) => n,
+                            Err(e) => panic!("unexpected window error {e:?}"),
+                        };
+                        assert_eq!(win_n, plan.window_dwords);
+                        assert_eq!(
+                            win.get(..plan.window_dwords),
+                            direct_win.get(..win_n),
+                            "window head={head} window={window}"
+                        );
+
+                        // Deterministic replay with fresh sentinel buffers.
+                        let mut core2 = [0xdead_beefu32; 48];
+                        let mut win2 = [0xcafebabeu32; 24];
+                        let plan2 = match plan_scanout(arch, &mode, &surface, &mut core2, &mut win2)
+                        {
+                            Ok(p) => p,
+                            Err(e) => panic!("unexpected replay error {e:?}"),
+                        };
+                        assert_eq!(plan2, plan);
+                        assert_eq!(core2, core);
+                        assert_eq!(win2, win);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exact_address_boundaries_and_blackwell_alignment() {
+        // [A] clc67e.h:181 SET_OFFSET(0) uses address >> 8 with 256 B
+        // alignment; clca7e.h:863-875 CA7E low keeps bits 31:4, target
+        // bits 3:2, kind bit 1 (pitch=0) and enable bit 0.
+        let mode_a = base_mode(evo_core::Generation::Ampere);
+        let max_offset = (1u64 << 40) - 0x100;
+        let mut core = [0u32; 48];
+        let mut win = [0u32; 24];
+        let ok_surface = SurfaceDesc {
+            gpu_va: DMA_BASE + max_offset,
+            ..base_surface()
+        };
+        match plan_scanout(AMPERE_ARCH, &mode_a, &ok_surface, &mut core, &mut win) {
+            Ok(p) => assert_eq!(p.window_dwords, 20),
+            Err(e) => panic!("max aligned offset rejected: {e:?}"),
+        }
+        assert_eq!(method_value(&win, 0x0260), Some((max_offset >> 8) as u32));
+        // 2^40 offset, misaligned offset, and base-1 / zero address reject.
+        for (va, expected) in [
+            (
+                DMA_BASE + (1u64 << 40),
+                ScanoutPlanError::WindowEncode(evo_window::EncodeError::InvalidAddress),
+            ),
+            (
+                DMA_BASE + 0x101,
+                ScanoutPlanError::WindowEncode(evo_window::EncodeError::InvalidAddress),
+            ),
+            (DMA_BASE - 1, ScanoutPlanError::InvalidAddress),
+            (0, ScanoutPlanError::InvalidAddress),
+        ] {
+            let surface = SurfaceDesc {
+                gpu_va: va,
+                ..base_surface()
+            };
+            assert_plan_err(AMPERE_ARCH, &mode_a, &surface, 48, 24, expected);
+        }
+
+        // Blackwell CA7E accepts a 16-byte aligned 64-bit address and
+        // rejects zero or a low nibble in bits 3:0 before touching buffers.
+        let mode_b = base_mode(evo_core::Generation::Blackwell);
+        let max_va = 0xffff_ffff_ffff_fff0u64;
+        let max_surface = SurfaceDesc {
+            gpu_va: max_va,
+            ..base_surface()
+        };
+        match plan_scanout(BLACKWELL_ARCH, &mode_b, &max_surface, &mut core, &mut win) {
+            Ok(p) => assert_eq!(p.window_dwords, 20),
+            Err(e) => panic!("max aligned Blackwell address rejected: {e:?}"),
+        }
+        assert_eq!(method_value(&win, 0x0658), Some(0xffff_ffff));
+        assert_eq!(
+            method_value(&win, 0x0670),
+            Some((max_va as u32 & !0xf) | APERTURE | 1)
+        );
+        for (va, expected) in [
+            (
+                1u64,
+                ScanoutPlanError::WindowEncode(evo_window::EncodeError::InvalidAddress),
+            ),
+            (
+                8u64,
+                ScanoutPlanError::WindowEncode(evo_window::EncodeError::InvalidAddress),
+            ),
+            (
+                0xffff_ffff_ffff_fff1u64,
+                ScanoutPlanError::WindowEncode(evo_window::EncodeError::InvalidAddress),
+            ),
+            (
+                0xffff_ffff_ffff_fff8u64,
+                ScanoutPlanError::WindowEncode(evo_window::EncodeError::InvalidAddress),
+            ),
+            (0, ScanoutPlanError::InvalidAddress),
+        ] {
+            let surface = SurfaceDesc {
+                gpu_va: va,
+                ..base_surface()
+            };
+            assert_plan_err(BLACKWELL_ARCH, &mode_b, &surface, 48, 24, expected);
+        }
+    }
+
+    #[test]
+    fn blackwell_block_linear_gob_pitch_boundaries_and_precedence() {
+        // [A] clca7e.h:126-133: SET_STORAGE block height nibble 0..=5
+        // (THIRTYTWO_GOBS=5); planar pitch field 13 bits 1..=0x1fff;
+        // kind bit 1 selects block-linear (`clca7e.h:872-874`).
+        let mode_b = base_mode(evo_core::Generation::Blackwell);
+        let mut core = [0u32; 48];
+        let mut win = [0u32; 24];
+        for (gob, pitch) in [(0u8, 1u16), (5, 0x1fff)] {
+            let surface = SurfaceDesc {
+                format: SurfaceFormat::Xrgb8888BlockLinear(evo_window::BlockLinear {
+                    log2_gob_height: gob,
+                    pitch_blocks: pitch,
+                }),
+                ..base_surface()
+            };
+            match plan_scanout(BLACKWELL_ARCH, &mode_b, &surface, &mut core, &mut win) {
+                Ok(p) => assert_eq!(p.window_dwords, 20),
+                Err(e) => panic!("valid block-linear rejected: {e:?}"),
+            }
+            assert_eq!(method_value(&win, 0x0228), Some(u32::from(gob)));
+            assert_eq!(method_value(&win, 0x0230), Some(u32::from(pitch)));
+            let low = method_value(&win, 0x0670);
+            let want_low = (SURFACE_VA as u32 & !0xf) | APERTURE | (1 << 1) | 1;
+            assert_eq!(low, Some(want_low));
+        }
+        for (gob, pitch) in [(6u8, 1u16), (255, 1), (5, 0), (5, 0x2000)] {
+            let surface = SurfaceDesc {
+                format: SurfaceFormat::Xrgb8888BlockLinear(evo_window::BlockLinear {
+                    log2_gob_height: gob,
+                    pitch_blocks: pitch,
+                }),
+                ..base_surface()
+            };
+            assert_plan_err(
+                BLACKWELL_ARCH,
+                &mode_b,
+                &surface,
+                48,
+                24,
+                ScanoutPlanError::WindowEncode(evo_window::EncodeError::InvalidPitch),
+            );
+        }
+        // Ampere rejects block-linear format before touching either buffer.
+        let mode_a = base_mode(evo_core::Generation::Ampere);
+        let block = SurfaceDesc {
+            format: SurfaceFormat::Xrgb8888BlockLinear(evo_window::BlockLinear {
+                log2_gob_height: 0,
+                pitch_blocks: 1,
+            }),
+            ..base_surface()
+        };
+        assert_plan_err(
+            AMPERE_ARCH,
+            &mode_a,
+            &block,
+            48,
+            24,
+            ScanoutPlanError::UnsupportedFormat,
+        );
+        // Core encoding/validation errors precede window format checks.
+        let mut bad_core = mode_a;
+        bad_core.core.sor_protocol = 3;
+        assert_plan_err(
+            AMPERE_ARCH,
+            &bad_core,
+            &block,
+            48,
+            24,
+            ScanoutPlanError::CoreEncode(evo_core::EncodeError::InvalidProtocol),
+        );
+        // ISO context DMA checked before subtracting a caller address.
+        let no_iso = ScanoutArch::Ampere {
+            context_dma_iso: 0,
+            context_dma_base: DMA_BASE,
+        };
+        assert_plan_err(
+            no_iso,
+            &mode_a,
+            &SurfaceDesc {
+                gpu_va: DMA_BASE,
+                ..base_surface()
+            },
+            48,
+            24,
+            ScanoutPlanError::InvalidContextDma,
+        );
+        // Capacity precedence: core is checked before window.
+        assert_plan_err(
+            AMPERE_ARCH,
+            &mode_a,
+            &base_surface(),
+            39,
+            19,
+            ScanoutPlanError::CoreBufferTooSmall,
+        );
+        assert_plan_err(
+            AMPERE_ARCH,
+            &mode_a,
+            &base_surface(),
+            48,
+            19,
+            ScanoutPlanError::WindowBufferTooSmall,
+        );
+    }
+}

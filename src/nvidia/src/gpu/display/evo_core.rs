@@ -677,3 +677,536 @@ impl TestPattern {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    fn sample(generation: Generation) -> CoreModeset {
+        CoreModeset {
+            generation,
+            head: 1,
+            sor: 2,
+            sor_protocol: 8,
+            display_id: 4,
+            window: 2,
+            window_format_usage_bounds: u32::MAX,
+            window_usage_bounds: 0x0012_0000,
+            control_or: 0x41,
+            head_control: 0,
+            output_scaler: 0x11,
+            output_adjust_x: 0,
+            output_adjust_y: 0,
+            update_flags: 1,
+            timing: RasterTiming {
+                active_width: 1920,
+                active_height: 1080,
+                total_width: 2200,
+                total_height: 1125,
+                h_sync_end: 43,
+                v_sync_end: 4,
+                h_blank_end: 191,
+                v_blank_end: 40,
+                h_blank_start: 2111,
+                v_blank_start: 1120,
+                pixel_clock_khz: 148_500,
+            },
+        }
+    }
+
+    fn method_value(words: &[u32], method: u32) -> Option<u32> {
+        let pairs = words.as_chunks::<2>().0;
+        for pair in pairs {
+            let [hdr, val] = *pair;
+            if hdr & 0x3ffc == method & 0x3ffc {
+                return Some(val);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn header_contract_matches_open_c67d_and_ca7d_fields() {
+        // [A] open-gpu-doc/classes/display/clc67d.h:59-66 (MIT):
+        // DMA_OPCODE_METHOD 31:29=0, METHOD_COUNT 27:18, METHOD_OFFSET
+        // 13:2. clca7d.h:59-66: same except METHOD_OFFSET 15:2.
+        // Header = count one at bit 18 | byte offset within the field.
+        assert_eq!(header(0x0200), (1 << 18) | 0x0200);
+        assert_eq!(header(0x0341), (1 << 18) | 0x0340); // low bits masked
+        assert_eq!(header(0x5800), (1 << 18) | 0x5800);
+        for method in [0u32, 0x200, 0x340, 0x3ffc, 0x4000, 0xfffc] {
+            let h = header(method);
+            assert_eq!(h >> 29, 0, "METHOD opcode clc67d.h:59");
+            assert_eq!((h >> 18) & 0x3ff, 1, "count one clc67d.h:64");
+            assert_eq!(h & 0xfffc, method & 0xfffc);
+            assert_eq!(h & 0x3, 0);
+        }
+        // Every valid (head, window, SOR) Core packet keeps each header's
+        // offset inside the class field: C67D 13:2 / CA7D 15:2.
+        for generation in [Generation::Ampere, Generation::Blackwell] {
+            let is_blackwell = generation == Generation::Blackwell;
+            let words_needed = if is_blackwell { 44 } else { 40 };
+            for head in 0..8u8 {
+                for window in 0..32u8 {
+                    for sor in [0u8, 1, 7, 15, 255] {
+                        let mut mode = sample(generation);
+                        mode.head = head;
+                        mode.window = window;
+                        mode.sor = sor;
+                        let mut out = [0xdead_beefu32; 64];
+                        let n = match encode_core_modeset(&mut out, &mode) {
+                            Ok(n) => n,
+                            Err(e) => panic!("unexpected encode error {e:?}"),
+                        };
+                        assert_eq!(n, words_needed);
+                        let pairs = out.get(..n).unwrap_or(&[]).as_chunks::<2>().0;
+                        for pair in pairs {
+                            let [hdr, _value] = *pair;
+                            assert_eq!(hdr >> 29, 0);
+                            assert_eq!((hdr >> 18) & 0x3ff, 1);
+                            let allowed = (1u32 << 18) | if is_blackwell { 0xfffc } else { 0x3ffc };
+                            assert_eq!(
+                                hdr & !allowed,
+                                0,
+                                "reserved/out-of-field header bits gen={generation:?} head={head} win={window} sor={sor}"
+                            );
+                        }
+                        assert!(out
+                            .get(n..)
+                            .is_some_and(|tail| tail.iter().all(|&w| w == 0xdead_beef)));
+                    }
+                }
+            }
+            for window in 0..32u8 {
+                let expected_mask = 1u32.checked_shl(u32::from(window));
+                assert!(expected_mask.is_some());
+                let Some(interlock_words) = window_interlock(generation, window) else {
+                    panic!("valid window {window} returned None");
+                };
+                assert_eq!(interlock_words.len(), 4);
+                assert_eq!(interlock_words.last().copied(), expected_mask);
+            }
+            assert_eq!(window_interlock(generation, 32), None);
+            assert_eq!(window_interlock(generation, 255), None);
+        }
+    }
+
+    fn assert_encode_err(mode: &CoreModeset, expected: EncodeError) {
+        let mut out = [0xdead_beefu32; 64];
+        assert_eq!(encode_core_modeset(&mut out, mode), Err(expected));
+        assert!(out.iter().all(|&w| w == 0xdead_beef));
+    }
+
+    #[test]
+    fn invalid_fields_fail_closed_without_writing() {
+        let base = sample(Generation::Ampere);
+        for head in [8u8, 9, 255] {
+            assert_encode_err(&CoreModeset { head, ..base }, EncodeError::InvalidHead);
+        }
+        for window in [32u8, 33, 255] {
+            assert_encode_err(&CoreModeset { window, ..base }, EncodeError::InvalidWindow);
+        }
+        for protocol in [3u8, 4, 6, 7, 10, 11, 13, 14, 15, 16, 255] {
+            assert_encode_err(
+                &CoreModeset {
+                    sor_protocol: protocol,
+                    ..base
+                },
+                EncodeError::InvalidProtocol,
+            );
+        }
+        for scaler in [0u32, 0x10, 0x12, 0x43, 0x45, u32::MAX] {
+            assert_encode_err(
+                &CoreModeset {
+                    output_scaler: scaler,
+                    ..base
+                },
+                EncodeError::InvalidScaler,
+            );
+        }
+        let b = base.timing;
+        let invalid_timings = [
+            RasterTiming {
+                active_width: 0,
+                ..b
+            },
+            RasterTiming {
+                active_height: 0,
+                ..b
+            },
+            RasterTiming {
+                total_width: 0,
+                ..b
+            },
+            RasterTiming {
+                total_height: 0,
+                ..b
+            },
+            RasterTiming {
+                active_width: 0x8000,
+                ..b
+            },
+            RasterTiming {
+                active_height: 0x8000,
+                ..b
+            },
+            RasterTiming {
+                total_width: 0x8000,
+                ..b
+            },
+            RasterTiming {
+                total_height: 0x8000,
+                ..b
+            },
+            RasterTiming {
+                h_sync_end: 0x8000,
+                ..b
+            },
+            RasterTiming {
+                v_sync_end: 0x8000,
+                ..b
+            },
+            RasterTiming {
+                h_blank_end: 0x8000,
+                ..b
+            },
+            RasterTiming {
+                v_blank_end: 0x8000,
+                ..b
+            },
+            RasterTiming {
+                h_blank_start: 0x8000,
+                ..b
+            },
+            RasterTiming {
+                v_blank_start: 0x8000,
+                ..b
+            },
+            RasterTiming {
+                pixel_clock_khz: 0,
+                ..b
+            },
+        ];
+        for timing in invalid_timings {
+            assert_encode_err(&CoreModeset { timing, ..base }, EncodeError::InvalidTiming);
+        }
+        // Open class limit: C67D low clock is < 2^31 Hz; CA7D adds
+        // 4 high bits (31-bit low + 4-bit high split, clca7d.h:989-992).
+        let mut a = sample(Generation::Ampere);
+        a.timing.pixel_clock_khz = 2_147_484;
+        assert_encode_err(&a, EncodeError::InvalidPixelClock);
+        let mut bw = sample(Generation::Blackwell);
+        bw.timing.pixel_clock_khz = 34_359_739;
+        assert_encode_err(&bw, EncodeError::InvalidPixelClock);
+        let mut huge = sample(Generation::Blackwell);
+        huge.timing.pixel_clock_khz = u32::MAX;
+        assert_encode_err(&huge, EncodeError::InvalidPixelClock);
+    }
+
+    #[test]
+    fn pixel_clock_split_exact_boundaries() {
+        // [A] clc67d.h/clca7d.h: 31-bit low + 4-bit high split for CA7D;
+        // C67D accepts only clocks < 2^31 Hz (clc67d.h:691, clca7d.h:989).
+        let mut amax = sample(Generation::Ampere);
+        amax.head = 1;
+        amax.timing.pixel_clock_khz = 2_147_483;
+        let mut out = [0u32; 40];
+        let n = match encode_core_modeset(&mut out, &amax) {
+            Ok(n) => n,
+            Err(e) => panic!("ampere max clock rejected: {e:?}"),
+        };
+        let pclk_hz = 2_147_483u64 * 1000;
+        let want_lo = (pclk_hz as u32) & 0x7fff_ffff;
+        let base = 0x2000 + 0x400;
+        assert_eq!(method_value(&out[..n], base + 0x00c), Some(want_lo));
+        assert_eq!(method_value(&out[..n], base + 0x028), Some(want_lo));
+        assert_eq!(method_value(&out[..n], base + 0x01c), Some(0));
+
+        let mut bmax = sample(Generation::Blackwell);
+        bmax.head = 7;
+        bmax.timing.pixel_clock_khz = 34_359_738;
+        let mut outb = [0u32; 44];
+        let nb = match encode_core_modeset(&mut outb, &bmax) {
+            Ok(n) => n,
+            Err(e) => panic!("blackwell max clock rejected: {e:?}"),
+        };
+        let pb = 34_359_738u64 * 1000;
+        let expected_lo = (pb as u32) & 0x7fff_ffff;
+        let expected_hi = ((pb >> 31) & 0xf) as u32;
+        let baseb = 0x2000 + 7 * 0x800;
+        assert_eq!(method_value(&outb[..nb], baseb + 0x00c), Some(expected_lo));
+        assert_eq!(method_value(&outb[..nb], baseb + 0x0c0), Some(expected_hi));
+        assert_eq!(method_value(&outb[..nb], baseb + 0x028), Some(expected_lo));
+        assert_eq!(method_value(&outb[..nb], baseb + 0x0c4), Some(expected_hi));
+    }
+
+    const HBR2: TrainedDpLink = TrainedDpLink {
+        rate: DpRate::Hbr2,
+        lanes: 1,
+    };
+    const RBR4: TrainedDpLink = TrainedDpLink {
+        rate: DpRate::Rbr,
+        lanes: 4,
+    };
+
+    fn edid_1080p60(dtd_flags: u8) -> [u8; 128] {
+        // [A] VESA E-EDID 1.4 base block layout (header, checksum, DTD at
+        // byte 54) already used by edid.rs tests.
+        let mut e = [0u8; 128];
+        e[..8].copy_from_slice(&[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
+        e[24] = 2;
+        e[54..72].copy_from_slice(&[
+            0x02, 0x3a, 0x80, 0x18, 0x71, 0x38, 0x2d, 0x40, 0x58, 0x2c, 0x45, 0, 0, 0, 0, 0, 0,
+            dtd_flags,
+        ]);
+        let sum = e[..127].iter().fold(0u8, |acc, b| acc.wrapping_add(*b));
+        e[127] = 0u8.wrapping_sub(sum);
+        e
+    }
+
+    #[test]
+    fn first_dp_mode_edid_boundaries_and_link_budget() {
+        // [A] VESA E-EDID DTD at byte 54; raster Axis conversion per
+        // nvkms-evo.c:6081-6115 (hardware adds one to position fields).
+        let edid = edid_1080p60(0x1e);
+        let mode = match FirstDpMode::from_edid(&edid, HBR2) {
+            Ok(m) => m,
+            Err(e) => panic!("valid EDID rejected: {e:?}"),
+        };
+        assert_eq!(mode.timing.active_width, 1920);
+        assert_eq!(mode.timing.active_height, 1080);
+        assert_eq!(mode.timing.total_width, 2200);
+        assert_eq!(mode.timing.total_height, 1125);
+        assert_eq!(mode.timing.h_sync_end, 43);
+        assert_eq!(mode.timing.v_sync_end, 4);
+        assert_eq!(mode.timing.h_blank_end, 191);
+        assert_eq!(mode.timing.v_blank_end, 40);
+        assert_eq!(mode.timing.h_blank_start, 2111);
+        assert_eq!(mode.timing.v_blank_start, 1120);
+        assert_eq!(mode.timing.pixel_clock_khz, 148_500);
+        assert!(!mode.hsync_negative && !mode.vsync_negative);
+
+        // Sync polarity bits in DTD byte 17: positive bit set => not negative.
+        for (flags, hneg, vneg) in [
+            (0x18u8, true, true),
+            (0x1au8, false, true),
+            (0x1cu8, true, false),
+            (0x1eu8, false, false),
+        ] {
+            let e = edid_1080p60(flags);
+            let m = match FirstDpMode::from_edid(&e, HBR2) {
+                Ok(m) => m,
+                Err(err) => panic!("flags {flags:#x} rejected: {err:?}"),
+            };
+            assert_eq!(m.hsync_negative, hneg, "flags {flags:#x}");
+            assert_eq!(m.vsync_negative, vneg, "flags {flags:#x}");
+        }
+        // Every truncation below the 128-byte base block fails closed.
+        for len in 0..128 {
+            assert_eq!(
+                FirstDpMode::from_edid(&edid[..len], HBR2),
+                Err(FirstModeError::InvalidEdid),
+                "len {len}"
+            );
+        }
+        let mut bad = edid;
+        bad[0] = 1;
+        assert_eq!(
+            FirstDpMode::from_edid(&bad, HBR2),
+            Err(FirstModeError::InvalidEdid)
+        );
+        let mut bad_sum = edid;
+        bad_sum[127] = bad_sum[127].wrapping_add(1);
+        assert_eq!(
+            FirstDpMode::from_edid(&bad_sum, HBR2),
+            Err(FirstModeError::InvalidEdid)
+        );
+        // Unsupported timing/DTD shapes fail closed as UnsupportedTiming.
+        for (mutator, name) in [
+            (0u8, "clock"),
+            (1, "interlace"),
+            (2, "width"),
+            (3, "hblank"),
+            (4, "vblank"),
+        ] {
+            let mut e = edid;
+            match mutator {
+                0 => e[54] = 0x03,
+                1 => e[71] = 0x9e,
+                2 => e[56] = 0x70,
+                3 => e[57] = 0x00,
+                _ => e[60] = 0x00,
+            }
+            // Re-fix the base checksum so the DTD semantic check is reached.
+            let sum = e[..127].iter().fold(0u8, |acc, b| acc.wrapping_add(*b));
+            e[127] = 0u8.wrapping_sub(sum);
+            assert_eq!(
+                FirstDpMode::from_edid(&e, HBR2),
+                Err(FirstModeError::UnsupportedTiming),
+                "case {name}"
+            );
+        }
+        // Link budget: 1920x1080x24 = 3564 Mbps required with M=8/10.
+        assert_eq!(FirstDpMode::from_edid(&edid, HBR2), Ok(mode));
+        assert!(FirstDpMode::from_edid(&edid, RBR4).is_ok());
+        for bad_link in [
+            TrainedDpLink {
+                rate: DpRate::Rbr,
+                lanes: 2,
+            },
+            TrainedDpLink {
+                rate: DpRate::Hbr2,
+                lanes: 0,
+            },
+            TrainedDpLink {
+                rate: DpRate::Hbr2,
+                lanes: 3,
+            },
+            TrainedDpLink {
+                rate: DpRate::Hbr2,
+                lanes: 5,
+            },
+        ] {
+            assert_eq!(
+                FirstDpMode::from_edid(&edid, bad_link),
+                Err(FirstModeError::InsufficientLink),
+                "link {bad_link:?}"
+            );
+        }
+        // inherited_1280x800: valid fallback + every axis/link refusal.
+        let valid = FirstDpMode {
+            timing: RasterTiming {
+                active_width: 1280,
+                active_height: 800,
+                total_width: 1440,
+                total_height: 823,
+                h_sync_end: 31,
+                v_sync_end: 5,
+                h_blank_end: 111,
+                v_blank_end: 19,
+                h_blank_start: 1391,
+                v_blank_start: 819,
+                pixel_clock_khz: 71_107,
+            },
+            hsync_negative: false,
+            vsync_negative: false,
+        };
+        assert_eq!(valid.inherited_1280x800(RBR4), Ok(valid));
+        assert_eq!(
+            valid.inherited_1280x800(TrainedDpLink {
+                rate: DpRate::Rbr,
+                lanes: 1
+            }),
+            Err(FirstModeError::InsufficientLink)
+        );
+        for bad_mode in [
+            FirstDpMode {
+                timing: RasterTiming {
+                    active_width: 1281,
+                    ..valid.timing
+                },
+                ..valid
+            },
+            FirstDpMode {
+                timing: RasterTiming {
+                    active_height: 801,
+                    ..valid.timing
+                },
+                ..valid
+            },
+            FirstDpMode {
+                timing: RasterTiming {
+                    total_width: 1391,
+                    ..valid.timing
+                },
+                ..valid
+            },
+            FirstDpMode {
+                timing: RasterTiming {
+                    h_sync_end: 112,
+                    ..valid.timing
+                },
+                ..valid
+            },
+            FirstDpMode {
+                timing: RasterTiming {
+                    v_blank_end: 20,
+                    ..valid.timing
+                },
+                ..valid
+            },
+            FirstDpMode {
+                timing: RasterTiming {
+                    pixel_clock_khz: 0,
+                    ..valid.timing
+                },
+                ..valid
+            },
+        ] {
+            assert_eq!(
+                bad_mode.inherited_1280x800(RBR4),
+                Err(FirstModeError::UnsupportedTiming)
+            );
+        }
+    }
+
+    #[test]
+    fn test_pattern_fill_row_boundaries() {
+        // [V] CPU XRGB8888 test rows: vertical splits at active_width/2
+        // (left red 0x00ff0000, right blue 0x000000ff), horizontal at
+        // active_height/2 (top green 0x0000ff00, bottom white 0x00ffffff).
+        let mut timing = sample(Generation::Ampere).timing;
+        timing.active_width = 5;
+        timing.active_height = 4;
+        let mut row = [0u32; 5];
+        assert_eq!(
+            TestPattern::Vertical.fill_row(&timing, 0, 0, &mut row),
+            Ok(())
+        );
+        assert_eq!(
+            row,
+            [
+                0x00ff_0000,
+                0x00ff_0000,
+                0x0000_00ff,
+                0x0000_00ff,
+                0x0000_00ff
+            ]
+        );
+        for (y, want) in [
+            (0u16, 0x0000_ff00u32),
+            (1, 0x0000_ff00),
+            (2, 0x00ff_ffff),
+            (3, 0x00ff_ffff),
+        ] {
+            let mut r = [0u32; 5];
+            assert_eq!(
+                TestPattern::Horizontal.fill_row(&timing, y, 0, &mut r),
+                Ok(())
+            );
+            assert!(r.iter().all(|&p| p == want), "y={y}");
+        }
+        // Bounds fail closed before writing anything, including u16::MAX x.
+        let mut untouched = [0xdead_beefu32; 4];
+        assert_eq!(
+            TestPattern::Vertical.fill_row(&timing, 4, 0, &mut untouched),
+            Err(FirstModeError::UnsupportedTiming)
+        );
+        assert!(untouched.iter().all(|&p| p == 0xdead_beef));
+        assert_eq!(
+            TestPattern::Horizontal.fill_row(&timing, 0, 4, &mut untouched[..2]),
+            Err(FirstModeError::UnsupportedTiming)
+        );
+        assert_eq!(
+            TestPattern::Vertical.fill_row(&timing, 0, u16::MAX, &mut untouched[..1]),
+            Err(FirstModeError::UnsupportedTiming)
+        );
+        assert!(untouched.iter().all(|&p| p == 0xdead_beef));
+        // Empty slice at the right edge is a no-op (x + 0 == width).
+        let mut empty: [u32; 0] = [];
+        assert_eq!(
+            TestPattern::Vertical.fill_row(&timing, 0, 5, &mut empty),
+            Ok(())
+        );
+    }
+}

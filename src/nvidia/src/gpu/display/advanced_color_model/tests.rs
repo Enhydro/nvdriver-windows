@@ -339,3 +339,289 @@ fn space_set_bits_and_contains_bounds() {
         ))
     );
 }
+
+const ALL_DXGI_SPACES: [DxgiColorSpace; 26] = [
+    DxgiColorSpace::RgbFullG22NoneP709,
+    DxgiColorSpace::RgbFullG10NoneP709,
+    DxgiColorSpace::RgbStudioG22NoneP709,
+    DxgiColorSpace::RgbStudioG22NoneP2020,
+    DxgiColorSpace::Reserved,
+    DxgiColorSpace::YcbcrFullG22NoneP709X601,
+    DxgiColorSpace::YcbcrStudioG22LeftP601,
+    DxgiColorSpace::YcbcrFullG22LeftP601,
+    DxgiColorSpace::YcbcrStudioG22LeftP709,
+    DxgiColorSpace::YcbcrFullG22LeftP709,
+    DxgiColorSpace::YcbcrStudioG22LeftP2020,
+    DxgiColorSpace::YcbcrFullG22LeftP2020,
+    DxgiColorSpace::RgbFullG2084NoneP2020,
+    DxgiColorSpace::YcbcrStudioG2084LeftP2020,
+    DxgiColorSpace::RgbStudioG2084NoneP2020,
+    DxgiColorSpace::YcbcrStudioG22TopLeftP2020,
+    DxgiColorSpace::YcbcrStudioG2084TopLeftP2020,
+    DxgiColorSpace::RgbFullG22NoneP2020,
+    DxgiColorSpace::YcbcrStudioGHLGTopLeftP2020,
+    DxgiColorSpace::YcbcrFullGHLGTopLeftP2020,
+    DxgiColorSpace::RgbStudioG24NoneP709,
+    DxgiColorSpace::RgbStudioG24NoneP2020,
+    DxgiColorSpace::YcbcrStudioG24LeftP709,
+    DxgiColorSpace::YcbcrStudioG24LeftP2020,
+    DxgiColorSpace::YcbcrStudioG24TopLeftP2020,
+    DxgiColorSpace::Custom,
+];
+
+#[test]
+fn pins_every_public_dxgi_color_space_enum_value() {
+    // [D] Microsoft Learn DXGI_COLOR_SPACE_TYPE / dxgicommon.h
+    // (fetched 2026-12-16): complete non-custom numeric table 0..24 and CUSTOM.
+    for (space, code) in [
+        (DxgiColorSpace::RgbFullG22NoneP709, 0u32),
+        (DxgiColorSpace::RgbFullG10NoneP709, 1),
+        (DxgiColorSpace::RgbStudioG22NoneP709, 2),
+        (DxgiColorSpace::RgbStudioG22NoneP2020, 3),
+        (DxgiColorSpace::Reserved, 4),
+        (DxgiColorSpace::YcbcrFullG22NoneP709X601, 5),
+        (DxgiColorSpace::YcbcrStudioG22LeftP601, 6),
+        (DxgiColorSpace::YcbcrFullG22LeftP601, 7),
+        (DxgiColorSpace::YcbcrStudioG22LeftP709, 8),
+        (DxgiColorSpace::YcbcrFullG22LeftP709, 9),
+        (DxgiColorSpace::YcbcrStudioG22LeftP2020, 10),
+        (DxgiColorSpace::YcbcrFullG22LeftP2020, 11),
+        (DxgiColorSpace::RgbFullG2084NoneP2020, 12),
+        (DxgiColorSpace::YcbcrStudioG2084LeftP2020, 13),
+        (DxgiColorSpace::RgbStudioG2084NoneP2020, 14),
+        (DxgiColorSpace::YcbcrStudioG22TopLeftP2020, 15),
+        (DxgiColorSpace::YcbcrStudioG2084TopLeftP2020, 16),
+        (DxgiColorSpace::RgbFullG22NoneP2020, 17),
+        (DxgiColorSpace::YcbcrStudioGHLGTopLeftP2020, 18),
+        (DxgiColorSpace::YcbcrFullGHLGTopLeftP2020, 19),
+        (DxgiColorSpace::RgbStudioG24NoneP709, 20),
+        (DxgiColorSpace::RgbStudioG24NoneP2020, 21),
+        (DxgiColorSpace::YcbcrStudioG24LeftP709, 22),
+        (DxgiColorSpace::YcbcrStudioG24LeftP2020, 23),
+        (DxgiColorSpace::YcbcrStudioG24TopLeftP2020, 24),
+        (DxgiColorSpace::Custom, 0xffff_ffff),
+    ] {
+        assert_eq!(space as u32, code);
+    }
+}
+
+fn sink_combo(
+    hdr_present: bool,
+    pq: bool,
+    sm1: bool,
+    colorimetry_present: bool,
+    bt2020_rgb: bool,
+    bt2020_ycc: bool,
+    bt2020_cycc: bool,
+) -> SinkHdrInfo {
+    let mut hdr = HdrStaticInfo {
+        eotf_traditional_sdr: true,
+        eotf_traditional_hdr: false,
+        eotf_pq: pq,
+        eotf_hlg: false,
+        static_metadata_type1: sm1,
+        desired_content_max_luminance: Some(0x65),
+        desired_content_max_frame_average_luminance: Some(0x50),
+        desired_content_min_luminance: Some(0x20),
+    };
+    if !hdr_present {
+        hdr = HdrStaticInfo::NONE;
+    }
+    let mut colorimetry = ColorimetryInfo::NONE;
+    colorimetry.bt2020_rgb = bt2020_rgb;
+    colorimetry.bt2020_ycc = bt2020_ycc;
+    colorimetry.bt2020_cycc = bt2020_cycc;
+    SinkHdrInfo {
+        hdr_static: if hdr_present { Some(hdr) } else { None },
+        colorimetry: if colorimetry_present {
+            Some(colorimetry)
+        } else {
+            None
+        },
+    }
+}
+
+fn expected_mask(input: &AdvancedColorInput) -> (bool, u32) {
+    // [D] Independent oracle from the Microsoft Learn DXGI table and the
+    // model's documented deny rules: HDR10 requires model PQ/BT.2020/10-or-12
+    // bpc AND sink PQ+SM1 AND sink BT.2020; baseline is {0,2}; Left adds one
+    // YCbCr G22/P709 code (8 studio / 9 full); HDR adds 12/14 and siting
+    // dependent 13/16. RESERVED(4), HLG(18,19), CUSTOM never appear.
+    let hdr = input.eotf == Eotf::Pq
+        && input.primaries == Primaries::Bt2020
+        && matches!(
+            input.bits_per_color,
+            BitsPerColor::Bpc10 | BitsPerColor::Bpc12
+        )
+        && input.sink.supports_hdr10_static()
+        && input.sink.supports_bt2020();
+    let mut mask = (1u32 << 0) | (1u32 << 2);
+    if input.siting == ChromaSiting::Left {
+        match input.range {
+            NominalRange::Full => mask |= 1u32 << 9,
+            NominalRange::Studio => mask |= 1u32 << 8,
+        }
+    }
+    if hdr {
+        mask |= (1u32 << 12) | (1u32 << 14);
+        match input.siting {
+            ChromaSiting::Left => mask |= 1u32 << 13,
+            ChromaSiting::TopLeft => mask |= 1u32 << 16,
+            ChromaSiting::None => {}
+        }
+    }
+    (hdr, mask)
+}
+
+#[test]
+fn exhaustive_decision_matches_dxgi_and_mf_contract() {
+    // [D] Microsoft Learn DXGI_COLOR_SPACE_TYPE + MF enum pages
+    // (mfobjects.h / mfapi.h, fetched 2026-12-16) + the model's documented
+    // honesty rules. Exhaustive over sink facts x model colorimetry x bpc.
+    let primaries = [Primaries::Bt601, Primaries::Bt709, Primaries::Bt2020];
+    let eotfs = [Eotf::Gamma22, Eotf::Pq, Eotf::Hlg];
+    let ranges = [NominalRange::Full, NominalRange::Studio];
+    let sitings = [
+        ChromaSiting::None,
+        ChromaSiting::Left,
+        ChromaSiting::TopLeft,
+    ];
+    let bpcs = [BitsPerColor::Bpc8, BitsPerColor::Bpc10, BitsPerColor::Bpc12];
+
+    for hdr_present in [false, true] {
+        for pq in [false, true] {
+            for sm1 in [false, true] {
+                for color_present in [false, true] {
+                    for bt_rgb in [false, true] {
+                        for bt_ycc in [false, true] {
+                            for bt_cycc in [false, true] {
+                                let sink = sink_combo(
+                                    hdr_present,
+                                    pq,
+                                    sm1,
+                                    color_present,
+                                    bt_rgb,
+                                    bt_ycc,
+                                    bt_cycc,
+                                );
+                                for primaries in primaries {
+                                    for eotf in eotfs {
+                                        for range in ranges {
+                                            for siting in sitings {
+                                                for bits in bpcs {
+                                                    let input = AdvancedColorInput {
+                                                        sink,
+                                                        primaries,
+                                                        eotf,
+                                                        range,
+                                                        siting,
+                                                        bits_per_color: bits,
+                                                    };
+                                                    let d = decide_advanced_color(input);
+                                                    let (hdr, mask) = expected_mask(&input);
+                                                    assert_eq!(d.hdr_allowed, hdr);
+                                                    assert_eq!(
+                                                        d.supported_dxgi_spaces.bits(),
+                                                        mask
+                                                    );
+                                                    assert!(!d.supported_dxgi_spaces.is_empty());
+                                                    for &space in &ALL_DXGI_SPACES {
+                                                        let code = space as u32;
+                                                        let want = if code < 32 {
+                                                            (mask & (1u32 << code)) != 0
+                                                        } else {
+                                                            false
+                                                        };
+                                                        assert_eq!(
+                                                            d.supported_dxgi_spaces.contains(space),
+                                                            want,
+                                                            "space {code}"
+                                                        );
+                                                    }
+                                                    let mf_primaries = match primaries {
+                                                        Primaries::Bt601 => 5,
+                                                        Primaries::Bt709 => 2,
+                                                        Primaries::Bt2020 => 9,
+                                                    };
+                                                    let mf_transfer = match eotf {
+                                                        Eotf::Gamma22 => 5,
+                                                        Eotf::Pq => 15,
+                                                        Eotf::Hlg => 16,
+                                                    };
+                                                    let mf_matrix = match primaries {
+                                                        Primaries::Bt601 => 2,
+                                                        Primaries::Bt709 => 1,
+                                                        Primaries::Bt2020 => {
+                                                            if bits == BitsPerColor::Bpc12 {
+                                                                5
+                                                            } else {
+                                                                4
+                                                            }
+                                                        }
+                                                    };
+                                                    let mf_range = match range {
+                                                        NominalRange::Full => 1,
+                                                        NominalRange::Studio => 2,
+                                                    };
+                                                    let mf_siting = match siting {
+                                                        ChromaSiting::None => 0,
+                                                        ChromaSiting::Left => 5,
+                                                        ChromaSiting::TopLeft => 7,
+                                                    };
+                                                    assert_eq!(d.mf_primaries, mf_primaries);
+                                                    assert_eq!(d.mf_transfer, mf_transfer);
+                                                    assert_eq!(d.mf_matrix, mf_matrix);
+                                                    assert_eq!(d.mf_nominal_range, mf_range);
+                                                    assert_eq!(d.mf_chroma_siting, mf_siting);
+                                                    let expected_subtype = match bits {
+                                                        BitsPerColor::Bpc8 => {
+                                                            Some(MfVideoSubtype::Nv12)
+                                                        }
+                                                        BitsPerColor::Bpc10 => {
+                                                            Some(MfVideoSubtype::P010)
+                                                        }
+                                                        BitsPerColor::Bpc12 => None,
+                                                    };
+                                                    assert_eq!(d.subtype, expected_subtype);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn space_set_never_contains_out_of_range_bits() {
+    // [D] Codes >= 32 (including CUSTOM 0xffff_ffff) cannot be represented
+    // by the 32-bit set; contains() must fail closed. [V] Pin every enum.
+    let empty = DxgiColorSpaceSet::EMPTY;
+    for &space in &ALL_DXGI_SPACES {
+        assert!(
+            !empty.contains(space),
+            "empty set contains {:#x}",
+            space as u32
+        );
+    }
+    let hdr = decide_advanced_color(hdr_input(
+        pq_sink(true, true, true, false),
+        BitsPerColor::Bpc12,
+        ChromaSiting::TopLeft,
+    ));
+    assert!(hdr.hdr_allowed);
+    assert!(hdr
+        .supported_dxgi_spaces
+        .contains(DxgiColorSpace::RgbFullG2084NoneP2020));
+    assert!(hdr
+        .supported_dxgi_spaces
+        .contains(DxgiColorSpace::YcbcrStudioG2084TopLeftP2020));
+    assert!(!hdr.supported_dxgi_spaces.contains(DxgiColorSpace::Reserved));
+    assert!(!hdr.supported_dxgi_spaces.contains(DxgiColorSpace::Custom));
+    assert_eq!(hdr.subtype, None);
+}
