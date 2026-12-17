@@ -53,7 +53,7 @@ Probe confirmed: Windows 11 build 26300; `rustc`/`cargo` 1.100.1 with `rustfmt` 
 MSVC 14.44.35207 (`Hostx64\x64`); Windows Kits 10.0.26100.0 tools including
 `infverif.exe` at `C:\Program Files (x86)\Windows Kits\10\Tools\10.0.26100.0\x64\infverif.exe`
 and x64 `signtool`; `Inf2Cat` x86 only; `cargo-wdk` absent (not needed — `build_sys.ps1`
-uses plain `cargo build`).
+uses plain `cargo build`) `[V]`.
 
 Critical probe finding: a fresh SSH session does **not** inherit the interactive
 user PATH. `python`, `cargo`, `llvm-dlltool`, `link`/`lib`, and `infverif` are
@@ -71,7 +71,7 @@ env log.) This prepend is session-scoped only — no persistent PATH changes.
 
 Abort conditions before Step 1: any of `rustc`, `cargo`, `rustfmt`, `cargo clippy`,
 `python`, `llvm-dlltool`, `link`, `lib` fails to resolve after the prepend →
-BLOCKED-PREREQ, stop, report. `infverif` is confirmed present by the probe; if it
+BLOCKED-PREREQ, stop, report. `infverif` is confirmed present by the probe `[V]`; if it
 fails to resolve after prepend during Step 3, that is a CLI error under Section 7
 (PATH fix, max 3 tries), not a silent skip.
 
@@ -132,9 +132,11 @@ Abort check: if `rustc`, `cargo`, `rustfmt`, `cargo clippy`, `python`,
 ### Step 1 — `tools\validate_all.ps1` (timeout 1800 s) → `gate-logs\02-validate_all.log` (+ `.err.log`, `.exit.txt`)
 
 The gate definition itself, unmodified. Internally it runs: fmt (workspace), fmt
-(kernel-wddm), clippy `-D warnings`, `cargo test --workspace`, `tools\build_sys.ps1`
+(kernel-wddm), clippy `-D warnings`, `cargo test --workspace`, offline INF lint
+(`tools\check_inf_lint.py` on `packaging\inf\nvdriver_wddm.inf`), `tools\build_sys.ps1`
 (release build → `target\wddm\nvdriver_wddm.sys`), then the PE check plus gate
-self-tests. Success marker in the log: `=== ALL 6/6 VALIDATION GATES PASSED ===`.
+self-tests. Success marker in the log: `=== ALL 7/7 VALIDATION GATES PASSED ===` `[V]`
+(at the pinned tip `28381753`).
 
 ```powershell
 <Section 3 prepend block>
@@ -172,7 +174,7 @@ Record each exit code beside its log. The `.sys` hash must also match the
 & "C:\Program Files (x86)\Windows Kits\10\Tools\10.0.26100.0\x64\infverif.exe" /v packaging\inf\nvdriver_wddm.inf
 ```
 
-Verify-only; installs nothing. Probe confirmed `infverif` present, so a
+Verify-only; installs nothing. Probe confirmed `infverif` present `[V]`, so a
 command-not-found here is a CLI error under Section 7 (PATH fix only), not SKIPPED.
 No step calls `Inf2Cat` or `signtool`.
 

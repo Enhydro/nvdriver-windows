@@ -22,7 +22,7 @@ Sources used: `AGENTS.md`, `CLAUDE.md`, `docs/INSTALL.md`,
 
 | Mode | What the Windows PC is | Hardware/VM evidence possible | Repo support |
 |---|---|---|---|
-| **A. Build/review host only** | Windows PC runs git, rustup/cargo, PowerShell gates, docs, review. No passthrough GPU, no test VM on that PC. | Offline only: `[V]` gates (`cargo test`, PE hygiene). Tag any result `[V]`/`[A]` — never `[VM]`/`[H]`. | **Supported as-is.** `tools/validate_all.ps1` is a Windows PowerShell gate (`AGENTS.md:166`). Handoff README:16 says a Windows instance "can review/plan/verify host-independent things (git bundle, cargo tests on Windows, docs)". |
+| **A. Build/review host only** | Windows PC runs git, rustup/cargo, PowerShell gates, docs, review. No passthrough GPU, no test VM on that PC. | Offline only: `[V]` gates (`cargo test`, PE hygiene). Tag any result `[V]`/`[A]` — never `[VM]`/`[H]`. | **Supported as-is.** `tools/validate_all.ps1` is a Windows PowerShell gate (`AGENTS.md:194`). Handoff README:16 says a Windows instance "can review/plan/verify host-independent things (git bundle, cargo tests on Windows, docs)". |
 | **B. Hyper-V DDA lab host** | Windows Hyper-V host assigns a physical GPU to a Windows guest via Discrete Device Assignment (DDA), guest loads test-signed `nvdriver_wddm.sys`. | Would be `[VM]` for the guest — **only if actually run and recorded**. | **OPEN / unproven in this repo.** Hyper-V DDA is *named* as an alternative (`AGENTS.md:138,192`; `docs/GPU_BRINGUP_GUIDE.md:14,24-26`) but there is **no DDA script, device-path procedure, or recorded DDA run** in the repo. See §4.2. |
 
 The current Linux-host setup (QEMU/KVM + `vfio-pci` + two Windows VMs) does
@@ -46,13 +46,13 @@ invoke it — read carefully, the two differ for `cargo-wdk`.
 |---|---|---|---|
 | Windows 10 22H2 or Windows 11 23H2/24H2+, x86_64 | Yes (host OS) | `docs/INSTALL.md:12`; targets in `docs/WDK_COMPAT.md:13-14`, `docs/KERNEL_COMPAT.md:5-6` | Primary target Windows 11 (WDDM 3.1/3.2). Exact build of the resume PC: **OPEN**. |
 | `rustup` + Rust toolchain **1.100.1**, `x86_64-pc-windows-msvc`, components `rustfmt`, `clippy` | Yes | `rust-toolchain.toml` (channel `1.100.1`, profile `minimal`, components listed); `Cargo.toml`/`kernel-wddm/Cargo.toml` (`rust-version = "1.100"`, edition 2024); `docs/INSTALL.md:16` | With `rustup` installed, running cargo in the repo selects 1.100.1 from `rust-toolchain.toml`. `cargo fmt`/`cargo clippy` steps 1–3 of the gate need those components. |
-| Python on PATH as **`python`** (not only `python3`) | Yes | `tools/validate_all.ps1:41,43` calls `python tools\check_kernel_module.py …` and `python tests\kernel-module-gate\test_pe_gate_cases.py` | The Linux debugger-VM gate script prepends Python 3.12 (`tools/vfio/gate-and-package.sh:31`, `C:\Users\Makin\AppData\Local\Programs\Python\Python312`), but that is a PATH fix for that VM, **not** a repo-wide version pin. Exact minimum Python version: **OPEN** (no `requirements*.txt`/`pyproject.toml` at repo root). |
-| Windows SDK (Kits 10) | Yes | `kernel-wddm/build.rs` searches `C:\Program Files (x86)\Windows Kits\10\Lib\<ver>\km\x64\` and `…\bin\<ver>\x64\rc.exe`; `tools/package_driver.ps1:103-107` searches Kits `bin` recursively for `inf2cat.exe`/`signtool.exe` | Kits layout is assumed by the build script — install the SDK under the default Kits path or the fallbacks in §2.1 apply. |
-| Windows Driver Kit (WDK), e.g. `10.0.26100` matching the SDK | Recommended; **not strictly required to link** (see fallback §2.1) | `docs/INSTALL.md:14`; `tools/package_driver.ps1:114` warns "install WDK 10.0.26100.0 to generate `nvdriver_wddm.cat`"; `docs/GPU_BRINGUP_GUIDE.md:51-56` (WDK needed for `Inf2Cat.exe`, silent `wdksetup.exe` install) | Without WDK, `build.rs` generates `ntoskrnl.lib`/`hal.lib` itself (§2.1), but `.cat` generation in `package_driver.ps1` is skipped with only a warning (`:109-115`). Version must match the SDK: exact pairing for the new PC: **OPEN**. |
-| Visual Studio 2022 Build Tools (MSVC linker/`lib.exe`) | Yes (linker path) | `docs/INSTALL.md:13` (Desktop development with C++ tools "required by the WDK"); `docs/KERNEL_COMPAT.md:10` (`lld-link` / MSVC `link.exe`); `kernel-wddm/build.rs:33-41` falls back to MSVC `lib.exe` | This does **not** introduce C/C++ driver code (forbidden by `AGENTS.md` §1.2) — only the MSVC linker/lib tools. Whether `lld-link` alone suffices without VS Build Tools on a fresh PC: **OPEN**. |
+| Python on PATH as **`python`** (not only `python3`) | Yes | `tools/validate_all.ps1:46,48` calls `python tools\check_kernel_module.py …` and `python tests\kernel-module-gate\test_pe_gate_cases.py` | The Linux debugger-VM gate script prepends Python 3.12 (`tools/vfio/gate-and-package.sh:31`, `C:\Users\Makin\AppData\Local\Programs\Python\Python312`), but that is a PATH fix for that VM, **not** a repo-wide version pin. Exact minimum Python version: **OPEN** (no `requirements*.txt`/`pyproject.toml` at repo root). |
+| Windows SDK (Kits 10) | Yes | `kernel-wddm/build.rs` searches `C:\Program Files (x86)\Windows Kits\10\Lib\<ver>\km\x64\` and `…\bin\<ver>\x64\rc.exe`; `tools/package_driver.ps1:148-152` searches Kits `bin` recursively for `inf2cat.exe`/`signtool.exe` | Kits layout is assumed by the build script — install the SDK under the default Kits path or the fallbacks in §2.1 apply. |
+| Windows Driver Kit (WDK), e.g. `10.0.26100` matching the SDK | Recommended; **not strictly required to link** (see fallback §2.1) | `docs/INSTALL.md:14`; `tools/package_driver.ps1:159` warns "install WDK 10.0.26100.0 to generate `nvdriver_wddm.cat`"; `docs/GPU_BRINGUP_GUIDE.md:51-56` (WDK needed for `Inf2Cat.exe`, silent `wdksetup.exe` install) | Without WDK, `build.rs` generates `ntoskrnl.lib`/`hal.lib` itself (§2.1), but `.cat` generation in `package_driver.ps1` is skipped with only a warning (`:154-160`). Version must match the SDK: exact pairing for the new PC: **OPEN**. |
+| Visual Studio 2022 Build Tools (MSVC linker/`lib.exe`) | Yes (linker path) | `docs/INSTALL.md:13` (Desktop development with C++ tools "required by the WDK"); `docs/KERNEL_COMPAT.md:10` (`lld-link` / MSVC `link.exe`); `kernel-wddm/build.rs:34-42` falls back to MSVC `lib.exe` | This does **not** introduce C/C++ driver code (forbidden by `AGENTS.md` §1.2) — only the MSVC linker/lib tools. Whether `lld-link` alone suffices without VS Build Tools on a fresh PC: **OPEN**. |
 | LLVM (provides `llvm-dlltool`; `clang-cl` for UMD header work) | Yes on the SDK-only fallback path; documented as required by `windows-drivers-rs` `bindgen` | `docs/INSTALL.md:15`; `kernel-wddm/build.rs:23` tries `llvm-dlltool` first; `docs/KERNEL_COMPAT.md:28`; gate script PATH includes `C:\Program Files\LLVM\bin` (`tools/vfio/gate-and-package.sh:31`) | Exact LLVM version for the gate: **OPEN**. (`docs/UMD_D3D11_CONTRACT.md:157` records LLVM 23.1.7 `clang-cl` measurements for the UMD contract — that is a measurement record, not stated as a gate minimum.) |
 | `cargo-wdk` (+ `windows-drivers-rs`) | **Documented-planned — NOT invoked by the current gate** | Listed in `docs/INSTALL.md:16,41`, `docs/WDK_COMPAT.md:22`, `CLAUDE.md:31-35` ("Planned WDK kernel-driver build … `cargo wdk build`") — but `tools/validate_all.ps1`/`tools/build_sys.ps1` contain no `cargo wdk` call (verified by grep over `tools/` + `kernel-wddm/` at base SHA), and no `wdk` dependency appears in the three `Cargo.toml` dependency lists checked | Install it only if a lane brief tells you to; the offline gate at `53cb4966` builds the `.sys` with plain `cargo build --release` (`tools/build_sys.ps1:23`). Whether future lanes switch the gate to `cargo-wdk`: **OPEN**. |
-| Git + PowerShell (`powershell.exe`) | Yes | Gate invocation form in `AGENTS.md:166`; steps in `tools/validate_all.ps1` | `-ExecutionPolicy Bypass` in that command is per-invocation only; do not persist a weaker host policy to make scripts run (see §6). Host PowerShell version on the resume PC: **OPEN**. |
+| Git + PowerShell (`powershell.exe`) | Yes | Gate invocation form in `AGENTS.md:194`; steps in `tools/validate_all.ps1` | `-ExecutionPolicy Bypass` in that command is per-invocation only; do not persist a weaker host policy to make scripts run (see §6). Host PowerShell version on the resume PC: **OPEN**. |
 | WinDbg + KDNET | Only for Mode B guest debugging | `docs/GPU_BRINGUP_GUIDE.md:34-36`; `docs/VM_RUN_PROTOCOL.md:90-98` | Not needed for Mode A offline gates. |
 
 ### 2.1 How the kernel import libraries actually resolve on a fresh Windows PC
@@ -60,15 +60,15 @@ invoke it — read carefully, the two differ for `cargo-wdk`.
 `kernel-wddm/build.rs` (read it before assuming "WDK install failed = broken"):
 
 1. If env `WDK_KM_LIB_DIR` points at a dir containing `ntoskrnl.lib`, use it
-   (`build.rs:5-12`); else pick the newest
+   (`build.rs:6-11`); else pick the newest
    `C:\Program Files (x86)\Windows Kits\10\Lib\<ver>\km\x64\` containing
-   `ntoskrnl.lib` (`:13-21`) — i.e. WDK installed.
+   `ntoskrnl.lib` (`:12-19`) — i.e. WDK installed.
 2. Otherwise generate `ntoskrnl.lib`/`hal.lib` into `OUT_DIR` from
    `kernel-wddm/defs/*.def` with `llvm-dlltool`, falling back to MSVC
-   `lib.exe`; if both fail the build panics with that message (`:23-46`).
+   `lib.exe`; if both fail the build panics with that message (`:22-49`).
    `docs/KERNEL_COMPAT.md:28` calls this the "current bootstrap host" path.
 3. The version resource (`rc.exe` from Kits `bin`) is best-effort: if `rc.exe`
-   is not found the `.res` is simply not linked (`build.rs:49-82`) — the
+   is not found the `.res` is simply not linked (`build.rs:51-82`) — the
    build still completes, without the embedded `VS_VERSION_INFO`.
 
 So on the Windows PC: **WDK present ⇒ linked against WDK libs; WDK absent
@@ -85,7 +85,7 @@ From the repo root on the Windows PC (clean tree first — see §8 checklist):
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\validate_all.ps1
 ```
 
-This is the exact form mandated by `AGENTS.md:166`. The script
+This is the exact form mandated by `AGENTS.md:194`. The script
 (`tools/validate_all.ps1`) runs seven steps and throws on the first
 non-zero exit:
 
@@ -120,7 +120,7 @@ Facts to know before running it:
   `=== ALL 7/7 VALIDATION GATES PASSED ===` on success.
 - This gate is **offline and host-safe**: it installs/loads nothing and
   touches no GPU. That is precisely why it is the Mode-A evidence ceiling
-  (`[V]`), and why `AGENTS.md:193` requires it to pass on a clean tree
+  (`[V]`), and why `AGENTS.md:194,221` requires it to pass on a clean tree
   *before* any `.sys` is loaded anywhere.
 - Heavy-command discipline on the Linux host (`flock ~/.cache/nvdriver-heavy.lock nice -n 10 …`,
   load1/load5 < 8 — handoff README:28) is Linux-only tooling. The Windows
