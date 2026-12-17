@@ -24,6 +24,7 @@ timeout 600 bash -c '
     --test fuzz_gate56_models --test fuzz_gate5_journal --test fuzz_gate5_rm_sequence \
     --test fuzz_gate5_rollback --test fuzz_gate6_rehearsal --test fuzz_gmmu_v1 \
     --test fuzz_isr_handoff --test fuzz_modeset_matrix --test fuzz_edid_cta_modes \
+    --test fuzz_rebar_model \
     --test evo_method_stream_diff --test scanout_power_e2e_diff && \
   cargo test --release --manifest-path umd/nvdriver-umd/Cargo.toml --test fuzz_cmdstream'
 ```
@@ -736,3 +737,16 @@ VA implies mirrored nonzero epoch and never an unmapped VA;
 staged/pending VAs never sampler-visible; refused sources never
 read and never mutate readiness; unmaps never exceed maps) with
 deterministic replay. Registered in `tools/run_fuzz_suite.sh`.
+
+`src/nvidia/tests/fuzz_rebar_model.rs` — the pure read-only PCIe
+Resizable BAR capability decoder (`gpu::rebar_model::decode_bar1_rebar`):
+seeded random config buffers of every length `0..=0x420` plus 2048
+random lengths, every truncation and sampled single-bit corruptions of a
+valid two-entry capability, and 2048 structured extended-capability
+chains with hostile next-offset shapes (self-loop, backward, unaligned,
+below-base) and random `NBARs`/`BAR_IDX`/`BAR_SIZE` dwords. Per case:
+no panic, deterministic replay, `Present` geometry invariants (cap
+header re-reads `0x15`, entry dwords in-bounds, current code advertised,
+`current_bytes == 1 MiB << code`, max >= current), and `Absent`/`Unknown`
+keep the supplied translated BAR1 size exactly. Registered in
+`tools/run_fuzz_suite.sh`.

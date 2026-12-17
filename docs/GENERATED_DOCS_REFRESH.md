@@ -4,6 +4,21 @@ Evidence tags: `[A]` static generator output, `[V]` offline test
 verification. Every regenerated doc below was produced by its
 generator script only — no hand edits to generated files.
 
+## 2026-12-16 — Resizable BAR step-1 decoder
+
+Regenerated the registered generated docs after adding the pure
+`rebar_model` decoder (`src/nvidia/src/gpu/rebar_model.rs`, decoder
+only, no caller), its sibling unit tests
+(`src/nvidia/src/gpu/rebar_model/tests.rs`), and `fuzz_rebar_model`
+suite. Every doc below was produced by its generator script only; no
+hand edits to generated files. **[A]**
+
+| Doc | Generator command | Result | Changed |
+|---|---|---|---|
+| `docs/MODEL_WIRING_AUDIT.md` | `python3 tools/audit_model_wiring.py --markdown docs/MODEL_WIRING_AUDIT.md` | 62 models (was 61): WIRED 3, PARTIAL 25, UNWIRED 34; new `rebar_model` UNWIRED row (surface 17, 0 call sites) | Yes — totals + new model section |
+| `docs/TEST_COVERAGE_MATRIX.md` | `python3 tools/audit_test_coverage_matrix.py --markdown docs/TEST_COVERAGE_MATRIX.md` | 145 modules (was 144); new `rebar_model` row 19 unit, integration/fuzz yes; no-fuzz baseline unchanged (2), new gaps 0 | Yes — summary counts + new row |
+| `docs/KERNEL_STACK_FRAMES.md` | `python3 tools/audit_kernel_stack_frames.py --markdown docs/KERNEL_STACK_FRAMES.md` | 227 files scanned (was 225), 0 findings, baseline unchanged | Yes — file count only |
+
 ## 2026-12-12 — G5-2 publisher/ack model
 
 Regenerated the registered stack-frame, test-coverage, and display-test
