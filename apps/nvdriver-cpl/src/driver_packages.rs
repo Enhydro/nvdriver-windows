@@ -13,9 +13,7 @@
 
 use crate::backend::{BackendError, GpuControlBackend};
 use crate::diagnostics_v3::{DriverPackageSummary, DriverStoreInventorySummary};
-use crate::driver_health::{
-    DisplayProvider, HealthAssessment, SafeBootMode,
-};
+use crate::driver_health::{DisplayProvider, HealthAssessment, SafeBootMode};
 use crate::source::Source;
 
 /// One Driver Store package as reported by an injected inventory source.
@@ -79,7 +77,10 @@ pub fn diff_packages(records: &[DriverPackageRecord]) -> PackageDiff {
     }
     loaded.sort_by(|left, right| left.published_name.cmp(&right.published_name));
     staged_only.sort_by(|left, right| left.published_name.cmp(&right.published_name));
-    PackageDiff { loaded, staged_only }
+    PackageDiff {
+        loaded,
+        staged_only,
+    }
 }
 
 /// Public `DiRollbackDriver` rule: a rollback backup is designated only
@@ -215,7 +216,8 @@ pub fn plan_install_with_inventory(
     inventory: &[DriverPackageRecord],
 ) -> DryRunPlan {
     let mut plan = plan_install(pkg);
-    plan.explanation.retain(|line| !line.contains("not compared"));
+    plan.explanation
+        .retain(|line| !line.contains("not compared"));
     let same_provider: Vec<&DriverPackageRecord> = inventory
         .iter()
         .filter(|candidate| candidate.provider == pkg.provider)
@@ -334,10 +336,7 @@ pub fn health_gate_reasons(assessment: &HealthAssessment) -> Vec<String> {
             "driver health gate: Windows safe mode reported; mutating driver-store actions are blocked"
                 .to_owned(),
         );
-    } else if matches!(
-        assessment.safe_boot,
-        None | Some(SafeBootMode::Unknown)
-    ) {
+    } else if matches!(assessment.safe_boot, None | Some(SafeBootMode::Unknown)) {
         reasons.push(
             "driver health gate: safe-boot state is unknown and not verified; mutating driver-store actions are blocked"
                 .to_owned(),
@@ -372,8 +371,7 @@ pub fn apply_health_gate(plan: &mut DryRunPlan, assessment: &HealthAssessment) {
 pub trait DriverPackageSource {
     fn list_packages(&mut self) -> Result<Vec<DriverPackageRecord>, BackendError> {
         Err(BackendError(
-            "driver-store enumeration unavailable (live SetupAPI read is not wired)"
-                .to_owned(),
+            "driver-store enumeration unavailable (live SetupAPI read is not wired)".to_owned(),
         ))
     }
 }
@@ -390,8 +388,7 @@ impl DriverPackageSource for dyn GpuControlBackend + '_ {
             Ok(mock_inventory())
         } else {
             Err(BackendError(
-                "driver-store enumeration unavailable (live SetupAPI read is not wired)"
-                    .to_owned(),
+                "driver-store enumeration unavailable (live SetupAPI read is not wired)".to_owned(),
             ))
         }
     }
@@ -402,10 +399,9 @@ impl DriverPackageSource for dyn GpuControlBackend + '_ {
 /// loaded; the mock marks the newest fixture package as loaded only for
 /// offline demo/tests.
 pub fn mock_inventory() -> Vec<DriverPackageRecord> {
-    let mut packages = parse_pnputil_enum_drivers(include_str!(
-        "../tests/fixtures/pnputil_enum_drivers.txt"
-    ))
-    .expect("checked-in pnputil fixture must parse");
+    let mut packages =
+        parse_pnputil_enum_drivers(include_str!("../tests/fixtures/pnputil_enum_drivers.txt"))
+            .expect("checked-in pnputil fixture must parse");
     for package in &mut packages {
         if package.published_name == "oem43.inf" {
             package.is_loaded = true;

@@ -18,11 +18,7 @@ fn fixed_row_order_and_values_from_full_sample() {
     let model = HudModel::from_telemetry(&full_telemetry(), Source::Mock, false);
     assert_eq!(model.rows.len(), 6);
     assert_eq!(
-        model
-            .rows
-            .iter()
-            .map(|row| row.label)
-            .collect::<Vec<_>>(),
+        model.rows.iter().map(|row| row.label).collect::<Vec<_>>(),
         vec![
             "Temperature",
             "GPU utilization",
@@ -41,7 +37,10 @@ fn fixed_row_order_and_values_from_full_sample() {
     assert!(model.rows.iter().all(|row| row.source == Source::Mock));
     assert!(!model.stale);
     assert!(model.source_banner.contains("Source: mock"));
-    assert!(!model.render_lines().iter().any(|line| line.contains("42 C [unavailable]")));
+    assert!(!model
+        .render_lines()
+        .iter()
+        .any(|line| line.contains("42 C [unavailable]")));
 }
 
 #[test]

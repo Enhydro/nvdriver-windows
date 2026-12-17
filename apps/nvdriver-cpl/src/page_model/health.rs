@@ -77,7 +77,12 @@ fn attribution_text(assessment: &HealthAssessment) -> String {
     }
 }
 
-fn push_health_evidence(page: &mut PageModel, evidence: &HealthEvidence, assessment: &HealthAssessment, model_source: &RowSource) {
+fn push_health_evidence(
+    page: &mut PageModel,
+    evidence: &HealthEvidence,
+    assessment: &HealthAssessment,
+    model_source: &RowSource,
+) {
     push_evidence_row(
         page,
         "Evidence: provider",
@@ -101,12 +106,7 @@ fn push_health_evidence(page: &mut PageModel, evidence: &HealthEvidence, assessm
     );
     let problem = assessment
         .problem_code
-        .map(|code| {
-            format!(
-                "{code} ({})",
-                assessment.problem_name.unwrap_or("UNKNOWN")
-            )
-        })
+        .map(|code| format!("{code} ({})", assessment.problem_name.unwrap_or("UNKNOWN")))
         .unwrap_or_else(|| "UNKNOWN".to_owned());
     push_evidence_row(
         page,
@@ -128,7 +128,10 @@ fn push_health_evidence(page: &mut PageModel, evidence: &HealthEvidence, assessm
     push_evidence_row(
         page,
         "Evidence: safe boot",
-        assessment.safe_boot.map(|mode| mode.label()).unwrap_or("UNKNOWN"),
+        assessment
+            .safe_boot
+            .map(|mode| mode.label())
+            .unwrap_or("UNKNOWN"),
         evidence.safe_boot,
         model_source,
     );

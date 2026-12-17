@@ -59,9 +59,7 @@ fn window_title_is_shown_beside_basename_and_attachment_is_flagged() {
 #[test]
 fn attach_is_noop_for_duplicate_and_round_trips_effective_profile() {
     let mut profiles = ProfileSet::default();
-    profiles
-        .set_global("low_latency_mode", "off")
-        .unwrap();
+    profiles.set_global("low_latency_mode", "off").unwrap();
     let row = PickerRow {
         pid: 4242,
         app_key: "GAME.EXE".to_owned(),
@@ -120,7 +118,9 @@ fn process_source_defaults_unavailable_and_mock_returns_fixture_rows() {
     assert_eq!(dynamic.list_processes().unwrap().len(), 6);
     let rows = picker_rows(&mock_processes(), &ProfileSet::default());
     assert_eq!(
-        rows.iter().map(|row| row.app_key.as_str()).collect::<Vec<_>>(),
+        rows.iter()
+            .map(|row| row.app_key.as_str())
+            .collect::<Vec<_>>(),
         vec!["examplegame.exe", "launcher.exe", "notepad.exe"]
     );
     assert_eq!(rows[0].pid, 4242);

@@ -1,7 +1,7 @@
 //! HLK preflight checklist page view-model over injected inputs.
 
 use super::{source, PageModel, QuerySource, ViewRow};
-use crate::hlk_preflight::{PreflightInputs, playlist_label, preflight_rows, readiness_summary};
+use crate::hlk_preflight::{playlist_label, preflight_rows, readiness_summary, PreflightInputs};
 
 /// HLK preflight checklist page view-model.
 ///

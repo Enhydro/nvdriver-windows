@@ -420,8 +420,14 @@ fn every_page_model_row_and_detail_has_non_empty_accessible_text() {
     let topology = sample_topology();
     let profiles = ProfileSet::default();
     let pages: Vec<(&str, PageModel)> = vec![
-        ("System Info", system_info_page(std::slice::from_ref(&adapter), None, false)),
-        ("Live Telemetry", telemetry_page(Some(telemetry), None, false)),
+        (
+            "System Info",
+            system_info_page(std::slice::from_ref(&adapter), None, false),
+        ),
+        (
+            "Live Telemetry",
+            telemetry_page(Some(telemetry), None, false),
+        ),
         (
             "GPU Status",
             gpu_status_page(Some(&adapter), Some(telemetry), None, false),
@@ -455,10 +461,19 @@ fn every_page_model_row_and_detail_has_non_empty_accessible_text() {
                 mock: false,
             }),
         ),
-        ("Video & Unlocks", video_unlocks_page(&[], Some("failed"), false)),
+        (
+            "Video & Unlocks",
+            video_unlocks_page(&[], Some("failed"), false),
+        ),
         (
             "Tuning",
-            tuning_page(None, None, Some("state failed"), Some("limits failed"), false),
+            tuning_page(
+                None,
+                None,
+                Some("state failed"),
+                Some("limits failed"),
+                false,
+            ),
         ),
         (
             "Task Manager",
@@ -482,8 +497,14 @@ fn every_page_model_row_and_detail_has_non_empty_accessible_text() {
     ];
     for (name, page) in pages {
         for row in &page.rows {
-            assert!(!row.accessible_label.trim().is_empty(), "{name}: empty row label");
-            assert!(!row.accessible_value.trim().is_empty(), "{name}: empty row value");
+            assert!(
+                !row.accessible_label.trim().is_empty(),
+                "{name}: empty row label"
+            );
+            assert!(
+                !row.accessible_value.trim().is_empty(),
+                "{name}: empty row value"
+            );
             let text = row.accessible_text();
             assert!(text.contains(&row.accessible_label), "{name}: {text}");
             assert!(!row.source.accessible_label().is_empty());

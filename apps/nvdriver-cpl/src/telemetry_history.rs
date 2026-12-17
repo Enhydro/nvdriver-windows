@@ -172,9 +172,8 @@ pub struct FieldStats {
 
 impl FieldStats {
     pub fn summary_line(&self) -> String {
-        let number = |value: Option<u32>| {
-            value.map_or_else(|| "N/A".to_owned(), |value| value.to_string())
-        };
+        let number =
+            |value: Option<u32>| value.map_or_else(|| "N/A".to_owned(), |value| value.to_string());
         let source = self
             .latest_source
             .map_or_else(|| Source::Unavailable.label(), Source::label);

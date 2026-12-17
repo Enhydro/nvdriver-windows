@@ -19,10 +19,9 @@ pub(super) fn choose_diagnostic_export_path(hwnd: Hwnd) -> Option<PathBuf> {
     let mut file_buffer = vec![0u16; 1024];
     let name: Vec<u16> = default_name.encode_utf16().collect();
     file_buffer[..name.len()].copy_from_slice(&name);
-    let filter: Vec<u16> =
-        "JSON diagnostics (*.json)\0*.json\0All files (*.*)\0*.*\0\0"
-            .encode_utf16()
-            .collect();
+    let filter: Vec<u16> = "JSON diagnostics (*.json)\0*.json\0All files (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
     let title: Vec<u16> = "Export redacted diagnostics bundle\0"
         .encode_utf16()
         .collect();

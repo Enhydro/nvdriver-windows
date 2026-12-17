@@ -29,10 +29,7 @@ impl GuiState {
             crate::driver_health::HealthInputs::default().assess()
         };
         self.picker_rows = if backend.is_mock() {
-            crate::app_picker::picker_rows(
-                &crate::app_picker::mock_processes(),
-                &self.profiles,
-            )
+            crate::app_picker::picker_rows(&crate::app_picker::mock_processes(), &self.profiles)
         } else {
             Vec::new()
         };

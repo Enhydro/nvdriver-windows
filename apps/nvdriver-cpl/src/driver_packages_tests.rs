@@ -28,10 +28,9 @@ fn assert_blocked_contains(plan: &DryRunPlan, needle: &str) {
 
 #[test]
 fn parses_recorded_pnputil_enum_drivers_fixture() {
-    let packages = parse_pnputil_enum_drivers(include_str!(
-        "../tests/fixtures/pnputil_enum_drivers.txt"
-    ))
-    .expect("fixture parses");
+    let packages =
+        parse_pnputil_enum_drivers(include_str!("../tests/fixtures/pnputil_enum_drivers.txt"))
+            .expect("fixture parses");
     assert_eq!(packages.len(), 3);
     assert_eq!(packages[0].published_name, "oem17.inf");
     assert_eq!(packages[1].published_name, "oem42.inf");
@@ -54,16 +53,16 @@ fn pnputil_fallback_parser_rejects_malformed_and_unknown_formats() {
         Err("no Published Name entries found in pnputil /enum-drivers text".to_owned())
     );
     assert!(parse_pnputil_enum_drivers("not pnputil output").is_err());
-    assert!(parse_pnputil_enum_drivers(
-        "Published Name: oem1.inf\nDriver Version: 1.0\n"
-    )
-    .unwrap_err()
-    .contains("missing Provider Name"));
-    assert!(parse_pnputil_enum_drivers(
-        "Published Name: oem1.inf\nProvider Name: Example\n"
-    )
-    .unwrap_err()
-    .contains("missing Driver Version"));
+    assert!(
+        parse_pnputil_enum_drivers("Published Name: oem1.inf\nDriver Version: 1.0\n")
+            .unwrap_err()
+            .contains("missing Provider Name")
+    );
+    assert!(
+        parse_pnputil_enum_drivers("Published Name: oem1.inf\nProvider Name: Example\n")
+            .unwrap_err()
+            .contains("missing Driver Version")
+    );
     assert!(parse_pnputil_enum_drivers(
         "Published Name: oem1.inf\nProvider Name: A\nDriver Version: 1.0\n\nPublished Name: oem1.inf\nProvider Name: B\nDriver Version: 2.0\n"
     )

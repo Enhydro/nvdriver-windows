@@ -60,9 +60,7 @@ impl HudModel {
             ),
             row(
                 "Memory clock",
-                telemetry
-                    .mem_clock_mhz
-                    .map(|value| format!("{value} MHz")),
+                telemetry.mem_clock_mhz.map(|value| format!("{value} MHz")),
             ),
         ];
         Self {
@@ -74,7 +72,8 @@ impl HudModel {
 
     pub fn render_lines(&self) -> Vec<String> {
         let mut lines = vec![
-            "Desktop HUD view model (no window opened; no capture, injection, or input hook)".to_owned(),
+            "Desktop HUD view model (no window opened; no capture, injection, or input hook)"
+                .to_owned(),
             self.source_banner.clone(),
             format!(
                 "Stale: {}",

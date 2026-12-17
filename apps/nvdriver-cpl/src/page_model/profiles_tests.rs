@@ -4,10 +4,7 @@ use crate::profiles::ProfileSet;
 #[test]
 fn profiles_page_lists_picker_rows_or_explicitly_marks_picker_unavailable() {
     let profiles = ProfileSet::default();
-    let rows = crate::app_picker::picker_rows(
-        &crate::app_picker::mock_processes(),
-        &profiles,
-    );
+    let rows = crate::app_picker::picker_rows(&crate::app_picker::mock_processes(), &profiles);
     let page = profiles_page(ProfilesPageInput {
         profiles: &profiles,
         scope: ProfileScope::Application,

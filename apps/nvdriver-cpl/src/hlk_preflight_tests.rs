@@ -34,7 +34,10 @@ fn empty_inputs_render_all_twelve_categories_not_run_or_unknown() {
     assert!(summary.contains("12 not run"));
     assert_no_forbidden_claims(&summary);
     assert_eq!(playlist_label(None), "UNKNOWN (read from HLK Studio)");
-    assert_eq!(playlist_label(Some("   ")), "UNKNOWN (read from HLK Studio)");
+    assert_eq!(
+        playlist_label(Some("   ")),
+        "UNKNOWN (read from HLK Studio)"
+    );
     assert_eq!(playlist_label(Some("Graphics.Device")), "Graphics.Device");
 }
 
@@ -118,10 +121,8 @@ fn readiness_summary_never_emits_forbidden_claims_for_any_input_combination() {
                             let rows = preflight_rows(&inputs);
                             let summary = readiness_summary(&rows);
                             assert_no_forbidden_claims(&summary);
-                            let text = render_text(
-                                &rows,
-                                &playlist_label(inputs.playlist.as_deref()),
-                            );
+                            let text =
+                                render_text(&rows, &playlist_label(inputs.playlist.as_deref()));
                             assert_no_forbidden_claims(&text);
                             assert!(rows
                                 .iter()
@@ -137,7 +138,11 @@ fn readiness_summary_never_emits_forbidden_claims_for_any_input_combination() {
 
 #[test]
 fn hlkx_import_refuses_unknown_format_instead_of_guessing_schema() {
-    for bytes in [b"".as_slice(), b"PK\x03\x04fake".as_slice(), b"not a package"] {
+    for bytes in [
+        b"".as_slice(),
+        b"PK\x03\x04fake".as_slice(),
+        b"not a package",
+    ] {
         let error = import_hlkx(bytes).unwrap_err();
         assert!(error.contains("UNVERIFIED"));
         assert!(error.contains("refusing unknown format"));

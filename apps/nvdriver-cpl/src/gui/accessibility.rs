@@ -24,9 +24,10 @@ impl GuiState {
             .get(self.selected_profile_setting)
             .map(|(key, _)| (*key).to_owned())
             .unwrap_or_else(|| "none selected".to_owned());
-        let selected_adapter = self
-            .selected_adapter_id
-            .map_or_else(|| "none selected".to_owned(), |id| format!("adapter {id:#06x}"));
+        let selected_adapter = self.selected_adapter_id.map_or_else(
+            || "none selected".to_owned(),
+            |id| format!("adapter {id:#06x}"),
+        );
         let mode = self
             .os_display_modes
             .as_ref()
@@ -34,10 +35,7 @@ impl GuiState {
                 os_mode_choices(catalog)
                     .get(self.selected_display_mode_index)
                     .map(|(_, mode)| {
-                        format!(
-                            "{} x {} @ {} Hz",
-                            mode.width, mode.height, mode.refresh_hz
-                        )
+                        format!("{} x {} @ {} Hz", mode.width, mode.height, mode.refresh_hz)
                     })
             })
             .unwrap_or_else(|| "no OS mode selected".to_owned());

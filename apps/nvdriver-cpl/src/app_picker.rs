@@ -8,7 +8,7 @@
 //! registry values.
 
 use crate::backend::{BackendError, GpuControlBackend};
-use crate::profiles::{ProfileError, ProfileSet, normalize_application_key};
+use crate::profiles::{normalize_application_key, ProfileError, ProfileSet};
 
 /// One injected running-process record.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,7 +26,6 @@ pub struct PickerRow {
     pub display_name: String,
     pub already_attached: bool,
 }
-
 
 /// Build deterministic picker rows from injected process records.
 ///

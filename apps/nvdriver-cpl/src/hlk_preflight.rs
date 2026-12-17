@@ -76,7 +76,10 @@ pub const CATEGORIES: [&str; 12] = [
 
 fn classify_import_text(label: &str, text: Option<&str>) -> (PreflightState, String) {
     let Some(text) = text else {
-        return (PreflightState::NotRun, format!("{label}: no import supplied"));
+        return (
+            PreflightState::NotRun,
+            format!("{label}: no import supplied"),
+        );
     };
     let trimmed = text.trim();
     if trimmed.is_empty() {

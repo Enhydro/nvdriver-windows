@@ -86,7 +86,11 @@ impl FrameStats {
 
 fn round_three(value: f64) -> f64 {
     let rounded = (value * 1000.0).round() / 1000.0;
-    if rounded == 0.0 { 0.0 } else { rounded }
+    if rounded == 0.0 {
+        0.0
+    } else {
+        rounded
+    }
 }
 
 fn median_ns(sorted: &[u64]) -> u64 {
@@ -228,8 +232,8 @@ pub fn parse_frame_stamp_lines(text: &str) -> Result<Vec<FrameStamp>, String> {
         let t_ns = timestamp
             .parse::<u64>()
             .map_err(|_| format!("line {}: invalid timestamp {timestamp:?}", index + 1))?;
-        let kind = FrameStampKind::parse(kind)
-            .map_err(|error| format!("line {}: {error}", index + 1))?;
+        let kind =
+            FrameStampKind::parse(kind).map_err(|error| format!("line {}: {error}", index + 1))?;
         stamps.push(FrameStamp { t_ns, kind });
     }
     Ok(stamps)

@@ -382,9 +382,8 @@ pub fn hud(model: &crate::hud::HudModel) -> String {
 }
 
 pub fn frame_stats(stats: &crate::frame_stats::FrameStats) -> String {
-    let number = |value: Option<f64>| {
-        value.map_or_else(|| "null".to_owned(), |value| format!("{value:.3}"))
-    };
+    let number =
+        |value: Option<f64>| value.map_or_else(|| "null".to_owned(), |value| format!("{value:.3}"));
     format!(
         "{{\"command\":\"frame-stats\",\"ok\":true,\"semantic\":{},\"source\":\"synthetic_offline_model\",\"capture_performed\":false,\"samples\":{},\"duplicates_dropped\":{},\"stale_dropped\":{},\"gaps_noted\":{},\"segments\":{},\"fps\":{},\"one_pct_low\":{},\"jitter_ms\":{}}}\n",
         quote(stats.semantic),
