@@ -6131,12 +6131,27 @@ unsafe extern "system" fn dxgk_ddi_destroy_context(h_context: Pvoid) -> NtStatus
 /// 4 query_child_status, 5 enum_cofunc, 6 interrupt, 7 dpc, 8 create_allocation, 9 query_engine_status.
 static DDI_COUNT: [core::sync::atomic::AtomicU32; 10] =
     [const { core::sync::atomic::AtomicU32::new(0) }; 10];
-static PAGING_OPS: [core::sync::atomic::AtomicU32; 16] =
-    [const { core::sync::atomic::AtomicU32::new(0) }; 16];
+static PAGING_OPS: [core::sync::atomic::AtomicU32;
+    nv_win_core::gpu::vidmm_model::PAGING_OP_COUNTER_SLOTS] =
+    [const { core::sync::atomic::AtomicU32::new(0) };
+        nv_win_core::gpu::vidmm_model::PAGING_OP_COUNTER_SLOTS];
 fn ddi_count(i: usize) {
     DDI_COUNT[i].fetch_add(1, Ordering::Relaxed);
 }
+fn count_paging_op(operation: u32) {
+    if let Some(slot) = nv_win_core::gpu::vidmm_model::paging_op_counter_slot(operation) {
+        if let Some(counter) = PAGING_OPS.get(slot) {
+            let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                Some(nv_win_core::gpu::vidmm_model::saturating_op_count_inc(
+                    value,
+                ))
+            });
+        }
+    }
+}
 
+/// `DxgkDdiBuildPagingBuffer`. IRQL: PASSIVE_LEVEL [D] (always PASSIVE;
+/// supporting code should be pageable [D]).
 unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
     miniport_device_context: Pvoid,
     args: Pvoid,
@@ -6149,7 +6164,7 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
     // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &*args.cast::<DxgkArgBuildPagingBuffer>() };
     ddi_count(0);
-    PAGING_OPS[(arg.operation as usize) & 15].fetch_add(1, Ordering::Relaxed);
+    count_paging_op(arg.operation);
     {
         // Paging-operation decode decision (real Operation field): the
         // CE-emitter plan execution stays with the existing inline op

@@ -30,6 +30,29 @@ pub const MAX_FREE_BLOCKS: usize = 32;
 pub const MAX_ALLOCATIONS: usize = 32;
 pub const MAX_PAGING_STEPS: usize = 24;
 
+/// Number of distinct documented `DXGK_BUILDPAGINGBUFFER_OPERATION`
+/// counter slots (0..=25, ending at
+/// `BUILD_PAGING_OPERATION_DISCARD_CONTENT2` in `wddm_args`).
+pub const PAGING_OP_COUNTER_SLOTS: usize =
+    (nv_win_abi::wddm_args::BUILD_PAGING_OPERATION_DISCARD_CONTENT2 as usize) + 1;
+
+/// Map a raw `DXGK_BUILDPAGINGBUFFER_OPERATION` value to its dedicated
+/// counter slot. Operations above the documented maximum return `None`
+/// rather than aliasing onto another operation's counter.
+pub const fn paging_op_counter_slot(operation: u32) -> Option<usize> {
+    let op = operation as usize;
+    if op < PAGING_OP_COUNTER_SLOTS {
+        Some(op)
+    } else {
+        None
+    }
+}
+
+/// Saturating increment for the u32 per-operation trace counters.
+pub const fn saturating_op_count_inc(value: u32) -> u32 {
+    value.saturating_add(1)
+}
+
 /// Ampere DMA Copy Engine class (`AMPERE_DMA_COPY_A`, `clc6b5.h:33`).
 pub const AMPERE_DMA_COPY_A_CLASS: u32 = 0x0000_C6B5;
 pub const NVC6B5_SET_SRC_PHYS_MODE: u32 = 0x0000_0260;

@@ -72,3 +72,26 @@ fn set_target_gamma_refuses_while_gamma_caps_claim_none() {
         "GammaRampCaps/ColorTransformCaps union must claim none"
     );
 }
+
+/// R2a (`docs/DX12_WDDM2_KERNEL_CONTRACT_SPEC.md` §7-R2):
+/// BuildPagingBuffer counting must use the full documented operation
+/// index, saturate its counters, and drop the old `& 15` aliasing.
+#[test]
+fn build_paging_buffer_counting_uses_full_index_saturating() {
+    let src = include_str!("../../../kernel-wddm/src/dxgk.rs");
+    let start = src
+        .find("fn dxgk_ddi_build_paging_buffer(")
+        .expect("build-paging-buffer handler");
+    let doc_start = src[..start]
+        .rfind("/// `DxgkDdiBuildPagingBuffer`")
+        .unwrap_or(start);
+    let rest = &src[doc_start..];
+    let end = rest.find("\n}").expect("handler end");
+    let handler = &rest[..end];
+    assert!(handler.contains("IRQL: PASSIVE_LEVEL"), "IRQL doc missing");
+    assert!(handler.contains("count_paging_op(arg.operation)"));
+    assert!(handler.contains("NtStatus::SUCCESS.raw()"));
+    assert!(!src.contains("PAGING_OPS[(arg.operation as usize) & 15]"));
+    assert!(src.contains("paging_op_counter_slot(operation)"));
+    assert!(src.contains("saturating_op_count_inc("));
+}
