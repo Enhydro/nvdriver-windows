@@ -22,7 +22,7 @@
 //!
 //! Evidence: every row `[A]` static analysis only. No VM/HW execution.
 
-use super::hdr_static_model::SinkHdrInfo;
+use super::hdr_static_model::{HdrStaticInfo, SinkHdrInfo};
 
 /// InfoFrame packet types (public CEA-861 packet numbers).
 pub const INFOFRAME_AVI: u8 = 0x82;
@@ -294,6 +294,21 @@ pub struct DrmParams {
     pub min_luminance: u16, // 0.0001 cd/m^2 units
 }
 
+/// HDR10-static CTA CV -> DRM parameter conversion failures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HdrWireError {
+    /// The decoded sink HDR block is not HDR10-static (PQ + Static
+    /// Metadata Type 1); SDR-only, HLG-only, and dynamic-metadata (v2)
+    /// shapes fail closed here.
+    NotHdr10Static,
+    /// A color primary or white point lies outside the CTA xy range
+    /// `0..=50000` (`encode_drm` revalidates the same bound).
+    BadPrimaries,
+    /// Luminance CVs are inconsistent or their conversion saturates the
+    /// DRM/u16 representation; never wrap or truncate silently.
+    LuminanceInconsistent,
+}
+
 fn push_u16_le(db: &mut [u8], off: usize, v: u16) -> bool {
     match db.get_mut(off..off + 2) {
         Some(slot) => {
@@ -356,6 +371,122 @@ pub fn encode_drm_for_sink(
         return Err(InfoFrameError::UnsupportedBySink);
     }
     encode_drm(p)
+}
+
+/// Convert CTA-861 HDR10-static luminance code values and caller/model
+/// color primaries into DRM InfoFrame parameters.
+///
+/// Public CTA-861 formulas (documented in `hdr_static_model.rs`, `[A]`):
+/// max and frame-average luminance are `50 * 2^(CV/32)` cd/m^2; minimum
+/// luminance is `max * (CV/255)^2 / 100` cd/m^2. `DrmParams` stores max in
+/// cd/m^2 and min in 0.0001 cd/m^2 units. Conversion is integer-only
+/// (no float, kernel-safe); a code value of `None` maps to `0` ("not
+/// indicated"), and the sink gate still decides applicability. WDK
+/// `DXGK_COLORIMETRY` 1/10000-nit conversion is deliberately out of scope
+/// (OQ pin owed); raw CVs stay in `HdrStaticInfo`.
+pub fn drm_params_from_hdr10(
+    info: &HdrStaticInfo,
+    primaries: [u16; 6],
+    white_point: [u16; 2],
+) -> Result<DrmParams, HdrWireError> {
+    if !info.supports_hdr10_static() || info.eotf_hlg {
+        return Err(HdrWireError::NotHdr10Static);
+    }
+    if primaries.iter().any(|&v| v > 50_000) || white_point.iter().any(|&v| v > 50_000) {
+        return Err(HdrWireError::BadPrimaries);
+    }
+
+    let max_info = info.desired_content_max_luminance;
+    let frame_info = info.desired_content_max_frame_average_luminance;
+    let min_info = info.desired_content_min_luminance;
+    if max_info.is_none() && (frame_info.is_some() || min_info.is_some()) {
+        return Err(HdrWireError::LuminanceInconsistent);
+    }
+    if let (Some(max_cv), Some(frame_cv)) = (max_info, frame_info) {
+        if frame_cv > max_cv {
+            return Err(HdrWireError::LuminanceInconsistent);
+        }
+    }
+
+    let (max_luminance, min_luminance) = convert_hdr10_luminance(max_info, min_info)?;
+    Ok(DrmParams {
+        eotf: 1,          // HDR10 / SMPTE ST 2084 (DrmParams comment).
+        metadata_type: 0, // static type 1
+        primaries,
+        white_point,
+        max_luminance,
+        min_luminance,
+    })
+}
+
+/// Convert max and min CTA luminance CVs to DRM units, failing closed on
+/// inconsistency or u16 saturation.
+fn convert_hdr10_luminance(
+    max_cv: Option<u8>,
+    min_cv: Option<u8>,
+) -> Result<(u16, u16), HdrWireError> {
+    let max_cd_m2 = match max_cv {
+        Some(cv) => cv_to_cd_m2(cv),
+        None => 0,
+    };
+    let max_luminance = match u16::try_from(max_cd_m2) {
+        Ok(v) => v,
+        Err(_) => return Err(HdrWireError::LuminanceInconsistent),
+    };
+    let min_luminance = match min_cv {
+        None => 0,
+        Some(cv) => {
+            if max_cv.is_none() {
+                return Err(HdrWireError::LuminanceInconsistent);
+            }
+            // 0.0001 cd/m^2 units: max_cd * (cv/255)^2 / 100 * 10000
+            // = max_cd * cv^2 * 100 / 65025. Floor division is
+            // deterministic and exact for the golden CVs.
+            let cv = u64::from(cv);
+            let numerator = u64::from(max_cd_m2) * cv * cv * 100;
+            let units = numerator / (255u64 * 255u64);
+            match u16::try_from(units) {
+                Ok(v) => v,
+                Err(_) => return Err(HdrWireError::LuminanceInconsistent),
+            }
+        }
+    };
+    Ok((max_luminance, min_luminance))
+}
+
+/// CTA-861 max/frame-average luminance code value to cd/m^2:
+/// `floor(50 * 2^(CV/32))`, integer-only and table-free.
+fn cv_to_cd_m2(cv: u8) -> u32 {
+    let whole = cv / 32;
+    let frac = cv % 32;
+    // 2^(frac/32) in Q16 via five integer square roots of 2^frac.
+    // 2^frac * 2^16 fits u64 (frac <= 31), and each Q16 sqrt uses
+    // (value << 16) <= 2^63, so no overflow and no float.
+    let mut v = (1u64 << frac) << 16;
+    let mut i = 0;
+    while i < 5 {
+        v = isqrt_u64(v << 16);
+        i += 1;
+    }
+    let scaled = v * 50 * (1u64 << whole);
+    (scaled >> 16) as u32
+}
+
+/// Fixed-iteration integer square root for `n < 2^64`.
+fn isqrt_u64(n: u64) -> u64 {
+    let mut lo = 0u64;
+    let mut hi = 1u64 << 32;
+    let mut i = 0;
+    while i < 32 {
+        let mid = (lo + hi) / 2;
+        if mid * mid <= n {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+        i += 1;
+    }
+    lo
 }
 
 /// One CTA-861 Short Audio Descriptor (public 3-byte SAD layout).

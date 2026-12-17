@@ -3,6 +3,8 @@
 //! This is a policy model only. It does not encode WDK structures, enum values, or statuses;
 //! the KMD must translate the typed result using its measured WDK ABI. See `docs/MPO_MODEL.md`.
 
+use crate::gpu::video_processor_model::EvoScaleBounds;
+
 /// Maximum planes represented by the fixed-size model. Hardware support is supplied by caps.
 pub const MAX_MPO_PLANES: usize = 4;
 /// Fixed dirty-rectangle capacity per flip plan.
@@ -257,6 +259,25 @@ pub struct MpoCaps {
 }
 
 impl MpoCaps {
+    /// Honest deny-all caps: no capability, plane, format, rotation, VRR,
+    /// or measured scale bound is advertised (today's state).
+    pub const ZERO: Self = Self {
+        max_planes: 0,
+        max_upscale_num: 0,
+        max_upscale_den: 0,
+        max_downscale_num: 0,
+        max_downscale_den: 0,
+        max_pixel_clock_khz: 0,
+        max_scanout_bits_per_second: 0,
+        max_dirty_rects: 0,
+        vrr: None,
+        allow_ordered_overlap: false,
+        supported_formats: 0,
+        supported_rotations: 0,
+        hdr_supported: false,
+        max_sdr_white_level_nits: 0,
+    };
+
     pub const fn supports_format(self, format: PixelFormat) -> bool {
         let bit = match format {
             PixelFormat::Xrgb8888 => 1 << 0,
@@ -277,6 +298,34 @@ impl MpoCaps {
             Rotation::Rotate270 => 1 << 3,
         };
         self.supported_rotations & bit != 0
+    }
+}
+
+/// Derive MPO scale caps from measured EVO scale bounds (F8 / W7 of
+/// `impl-spec-video.md`).
+///
+/// `None` (unmeasured, OPEN plan-Q5) yields [`MpoCaps::ZERO`], today's
+/// deny-all answer. `Some(bounds)` propagates only the four scale fields
+/// onto `MpoCaps::ZERO`; any zero or out-of-`u8` bound fails closed to
+/// `ZERO`. Policy constants (such as the tests' 4:1) are never used.
+pub fn derive_mpo_scale_caps(measured: Option<EvoScaleBounds>) -> MpoCaps {
+    let Some(bounds) = measured else {
+        return MpoCaps::ZERO;
+    };
+    let fits = |v: u32| v != 0 && v <= u32::from(u8::MAX);
+    if !fits(bounds.max_upscale_num)
+        || !fits(bounds.max_upscale_den)
+        || !fits(bounds.max_downscale_num)
+        || !fits(bounds.max_downscale_den)
+    {
+        return MpoCaps::ZERO;
+    }
+    MpoCaps {
+        max_upscale_num: bounds.max_upscale_num as u8,
+        max_upscale_den: bounds.max_upscale_den as u8,
+        max_downscale_num: bounds.max_downscale_num as u8,
+        max_downscale_den: bounds.max_downscale_den as u8,
+        ..MpoCaps::ZERO
     }
 }
 

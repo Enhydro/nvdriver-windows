@@ -1,4 +1,5 @@
 use super::*;
+use crate::gpu::video_processor_model::EvoScaleBounds;
 
 fn caps() -> MpoCaps {
     MpoCaps {
@@ -870,4 +871,88 @@ fn check_mpo3_deny_all_denies_every_input_shape() {
         assert!(!decision.supported);
         assert!(decision.return_info_zeroed);
     }
+}
+
+#[test]
+fn derive_mpo_scale_caps_none_is_deny_all_zero() {
+    let derived = derive_mpo_scale_caps(None);
+    assert_eq!(derived, MpoCaps::ZERO);
+    assert_eq!(derived.max_planes, 0);
+    assert_eq!(derived.max_upscale_num, 0);
+    assert_eq!(derived.max_upscale_den, 0);
+    assert_eq!(derived.max_downscale_num, 0);
+    assert_eq!(derived.max_downscale_den, 0);
+    assert_eq!(derived.max_pixel_clock_khz, 0);
+    assert_eq!(derived.max_scanout_bits_per_second, 0);
+    assert_eq!(derived.max_dirty_rects, 0);
+    assert_eq!(derived.vrr, None);
+    assert!(!derived.allow_ordered_overlap);
+    assert_eq!(derived.supported_formats, 0);
+    assert_eq!(derived.supported_rotations, 0);
+    assert!(!derived.hdr_supported);
+    assert_eq!(derived.max_sdr_white_level_nits, 0);
+    // Deny-all caps remain invalid for check_mpo3_support: no allow path.
+    assert_eq!(validate_caps(derived), Err(MpoError::InvalidCaps));
+    assert_eq!(
+        check_mpo3_deny_all(&[primary()], timing(), caps()),
+        CHECK_MPO3_DENY_ALL
+    );
+}
+
+#[test]
+fn derive_mpo_scale_caps_propagates_only_measured_scale_fields() {
+    let measured = EvoScaleBounds {
+        max_upscale_num: 2,
+        max_upscale_den: 1,
+        max_downscale_num: 4,
+        max_downscale_den: 1,
+    };
+    let derived = derive_mpo_scale_caps(Some(measured));
+    assert_eq!(
+        derived,
+        MpoCaps {
+            max_upscale_num: 2,
+            max_upscale_den: 1,
+            max_downscale_num: 4,
+            max_downscale_den: 1,
+            ..MpoCaps::ZERO
+        }
+    );
+    // Boundary u8::MAX is accepted; any zero or >u8::MAX fails closed.
+    let max_u8 = EvoScaleBounds {
+        max_upscale_num: 255,
+        max_upscale_den: 255,
+        max_downscale_num: 255,
+        max_downscale_den: 255,
+    };
+    assert_eq!(
+        derive_mpo_scale_caps(Some(max_u8)),
+        MpoCaps {
+            max_upscale_num: 255,
+            max_upscale_den: 255,
+            max_downscale_num: 255,
+            max_downscale_den: 255,
+            ..MpoCaps::ZERO
+        }
+    );
+    let zero_den_up = EvoScaleBounds {
+        max_upscale_den: 0,
+        ..measured
+    };
+    assert_eq!(derive_mpo_scale_caps(Some(zero_den_up)), MpoCaps::ZERO);
+    let zero_den_down = EvoScaleBounds {
+        max_downscale_den: 0,
+        ..measured
+    };
+    assert_eq!(derive_mpo_scale_caps(Some(zero_den_down)), MpoCaps::ZERO);
+    let zero_num = EvoScaleBounds {
+        max_upscale_num: 0,
+        ..measured
+    };
+    assert_eq!(derive_mpo_scale_caps(Some(zero_num)), MpoCaps::ZERO);
+    let too_big = EvoScaleBounds {
+        max_upscale_num: 256,
+        ..measured
+    };
+    assert_eq!(derive_mpo_scale_caps(Some(too_big)), MpoCaps::ZERO);
 }
