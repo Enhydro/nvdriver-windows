@@ -588,6 +588,18 @@ fn apply_decision_do_not_wait_full_queue_is_noop() {
 }
 
 #[test]
+fn apply_decision_would_block_is_noop() {
+    let c = ctx(2, false, true);
+    let mut w = window(&[(1, 1, 0), (2, 1, 0)]);
+    let req = PresentToken::new(3, 1, 0);
+    let d = decide_present(&w, req, c);
+    assert_eq!(d, PresentDecision::WouldBlock);
+    let before = w;
+    assert_eq!(apply_decision(&mut w, req, d), Ok(()));
+    assert_eq!(w, before);
+}
+
+#[test]
 fn apply_decision_full_returns_err_with_window_unchanged() {
     let mut w = QueueWindow::new();
     for i in 0..MAX_QUEUED_TOKENS {
