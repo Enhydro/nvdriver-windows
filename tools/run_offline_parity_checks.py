@@ -118,7 +118,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PARITY_RUNNER_ENV = "NVDRIVER_OFFLINE_PARITY_RUNNER"
@@ -271,37 +271,60 @@ def _check_inf_hygiene(root: Path) -> Dict[str, object]:
     )
 
 
+INF_LINT_CHECK_NAMES = frozenset({
+    "version",
+    "decoration",
+    "run_from_store",
+    "section_references",
+    "source_disks",
+    "wrong_inf_style",
+})
+
+
+def _inf_lint_checks_status(checks: object) -> Tuple[int, bool]:
+    """Return (strict-boolean passes, exact expected-key-set match)."""
+    if not isinstance(checks, dict):
+        return 0, False
+    passed = sum(
+        1 for name in INF_LINT_CHECK_NAMES if checks.get(name) is True
+    )
+    exact = set(checks) == INF_LINT_CHECK_NAMES and passed == len(INF_LINT_CHECK_NAMES)
+    return passed, exact
+
+
 def _inf_lint_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
     """Scorecard entry for the offline Windows INF lint (check #38).
 
-    Pass condition is fail-closed: exit 0, ``ok`` true, every rule
-    group reported as passing with at least one group present, and
-    zero errors. There is no known-error baseline, so any new lint
-    error fails the scorecard (shrink-only at zero).
+    Pass condition is fail-closed: exit 0, ``ok`` true, ``checks`` is a
+    dict with the exact six expected rule-group names all mapped to
+    literal ``True``, and ``errors`` is a list of length zero. A dropped
+    or substituted rule group, truthy non-bool value, or malformed
+    ``errors`` field fails. There is no known-error baseline, so any new
+    lint error fails the scorecard (shrink-only at zero).
     """
-    checks = report.get("checks", {}) if isinstance(report, dict) else {}
-    if not isinstance(checks, dict):
-        checks = {}
-    errors = report.get("errors", []) if isinstance(report, dict) else []
-    if not isinstance(errors, list):
-        errors = []
-    passed = sum(1 for value in checks.values() if value)
-    total = len(checks)
+    report_dict = report if isinstance(report, dict) else {}
+    passed, checks_exact = _inf_lint_checks_status(report_dict.get("checks"))
+    errors = report_dict.get("errors")
+    errors_is_list = isinstance(errors, list)
+    error_count = len(errors) if errors_is_list else 0
     ok = (
         exit_code == 0
         and isinstance(report, dict)
         and report.get("ok") is True
-        and total > 0
-        and passed == total
-        and len(errors) == 0
+        and checks_exact
+        and errors_is_list
+        and error_count == 0
     )
+    detail_errors = str(error_count) if errors_is_list else "<malformed>"
     return _entry(
         "inf_lint", ok,
-        f"{passed}/{total} lint checks passed, errors={len(errors)}",
+        f"{passed}/{len(INF_LINT_CHECK_NAMES)} lint checks passed, errors={detail_errors}",
         exit_code,
         checks_passed=passed,
-        checks_total=total,
-        error_count=len(errors),
+        checks_total=len(INF_LINT_CHECK_NAMES),
+        error_count=error_count if errors_is_list else None,
+        checks_exact=checks_exact,
+        errors_valid=errors_is_list,
     )
 
 

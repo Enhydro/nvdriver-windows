@@ -365,6 +365,47 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
         self.assertFalse(_inf_lint_check_entry(dict(passing, ok=False), 0)["ok"])
         self.assertFalse(_inf_lint_check_entry(dict(passing, checks={}), 0)["ok"])
 
+        # Missing one expected rule group must fail even if all
+        # remaining groups are truthy.
+        missing_group = dict(passing, checks=dict(passing["checks"]))
+        del missing_group["checks"]["version"]
+        entry = _inf_lint_check_entry(missing_group, 0)
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["checks_passed"], 5)
+        self.assertFalse(entry["checks_exact"])
+
+        # Extra or substituted key names must fail despite six truthy values.
+        extra_key = dict(passing, checks=dict(passing["checks"], unexpected=True))
+        self.assertFalse(_inf_lint_check_entry(extra_key, 0)["ok"])
+        substituted = dict(passing, checks=dict(passing["checks"]))
+        del substituted["checks"]["version"]
+        substituted["checks"]["bogus_rule"] = True
+        entry = _inf_lint_check_entry(substituted, 0)
+        self.assertFalse(entry["ok"])
+        self.assertFalse(entry["checks_exact"])
+
+        # Truthy non-bool values (e.g. 1 or a non-empty string) must fail.
+        for bad_value in (1, "yes", [True], {"ok": True}):
+            with self.subTest(bad_value=bad_value):
+                non_bool = dict(passing, checks=dict(passing["checks"], version=bad_value))
+                entry = _inf_lint_check_entry(non_bool, 0)
+                self.assertFalse(entry["ok"])
+                self.assertEqual(entry["checks_passed"], 5)
+
+        # Malformed or missing errors fields must fail closed, not normalize.
+        for bad_errors in ("none", None, {"error": "x"}, 0):
+            with self.subTest(bad_errors=bad_errors):
+                malformed = dict(passing, errors=bad_errors)
+                entry = _inf_lint_check_entry(malformed, 0)
+                self.assertFalse(entry["ok"])
+                self.assertFalse(entry["errors_valid"])
+        missing_errors = dict(passing)
+        del missing_errors["errors"]
+        entry = _inf_lint_check_entry(missing_errors, 0)
+        self.assertFalse(entry["ok"])
+        self.assertFalse(entry["errors_valid"])
+        self.assertFalse(_inf_lint_check_entry(dict(passing, errors=["x"]), 0)["ok"])
+
     def test_inf_pci_ids_entry_pass_and_fail(self):
         passing = {
             "ok": True,
