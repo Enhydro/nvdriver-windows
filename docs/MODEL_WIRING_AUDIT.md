@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
+Totals: 62 models — WIRED 3, PARTIAL 25, UNWIRED 34.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -45,6 +45,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 | `gmmu_v3_model` | `gpu::gmmu_v3_model` | UNWIRED | 31 | 0% | 0 |
 | `hdmi_audio_model` | `gpu::display::hdmi_audio_model` | UNWIRED | 49 | 0% | 0 |
 | `head_readback` | `gpu::display::head_readback` | PARTIAL | 90 | 37% | 42 |
+| `honest_caps_model` | `honest_caps_model` | UNWIRED | 0 | 0% | 0 |
 | `hw_gate` | `hw_gate` | WIRED | 12 | 58% | 50 |
 | `hw_queue_model` | `gpu::hw_queue_model` | UNWIRED | 63 | 0% | 0 |
 | `irq_demux_model` | `gpu::irq_demux_model` | PARTIAL | 105 | 11% | 19 |
@@ -483,6 +484,13 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
   - `kernel-wddm/src/gsp_session/ampere.rs:2529` [call] `SYSTEM_GET_ACTIVE_SIZE`: `let r = if encoded == Some(hr::SYSTEM_GET_ACTIVE_SIZE) {`
   - `kernel-wddm/src/gsp_session/ampere.rs:2534` [call] `NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE`: `hr::NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE,`
   - `kernel-wddm/src/gsp_session/ampere.rs:2806` [reference] `CONNECT_STATE_FLAGS_CACHED_NO_DDC`: `&nv_win_core::gpu::display::head_readback::CONNECT_STATE_FLAGS_CACHED_NO_DDC`
+
+## `honest_caps_model` — UNWIRED
+
+- Source: `src/nvidia/src/honest_caps_model.rs` (`honest_caps_model`)
+- Public surface: 0 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
 
 ## `hw_gate` — WIRED
 
