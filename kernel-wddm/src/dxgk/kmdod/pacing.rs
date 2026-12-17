@@ -32,7 +32,8 @@ use core::mem::size_of;
 use core::sync::atomic::AtomicU64;
 use nv_win_core::gpu::display::flip_chain_model::{CompletionKind, FlipChainCompletion};
 use nv_win_core::gpu::display::frame_latency_model::{
-    slot_completion_for, FrameLatencyModel, PresentAdmission,
+    slot_completion_for, waitable_swapchain_fact_from_present_flags, FrameLatencyModel,
+    PresentAdmission, WaitableSwapchainFact, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
 };
 use nv_win_core::gpu::display::frame_stats_model::{
     FrameStats, FrameStatsModel, FrameStatsSnapshot, StatsFeed,
@@ -54,24 +55,21 @@ const FLIP_CAPS_PINNED: u64 = 0x2;
 /// carrier is measured and T1 immediate flips exist.
 const CAPS_ALLOW_TEARING: bool = false;
 
-/// `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` bit (`frame_latency_model`,
-/// public DXGI enum value 0x40) observed in `DXGKARG_PRESENT.Flags` for
-/// shadow latency model creation (spec §4.3, KMD shadow only).
-const WAITABLE_PRESENT_FLAG: u32 = 0x40;
-
 /// Pacing shadow seat stored inside `VblankChainState` pool storage.
 pub(crate) struct PacingSeat {
     stats: FrameStatsModel,
     feed: StatsFeed,
     mode_epoch: u64,
     bad_samples: u64,
-    /// Shadow waitable-swapchain accountant; `None` until the first
-    /// present carrying the waitable flag is observed.
+    /// Shadow waitable-swapchain accountant; `None` until an explicit
+    /// `Confirmed` waitable fact is supplied (no public KMD-visible
+    /// signal exists today, so it stays uninitialized in this seat).
     latency: Option<FrameLatencyModel>,
     /// Count of dxgkrnl presents observed (shadow only).
     submits_seen: u64,
     /// Last latency admission code: 0 Accepted, 1 WouldBlock,
-    /// 2 FailedHonest, 3 completion refused.
+    /// 2 FailedHonest, 3 completion refused, 4 uninitialized/unknown
+    /// waitable status.
     last_admission: u8,
     /// Completion refusals counted (sticky shadow).
     latency_refusals: u64,
@@ -166,16 +164,24 @@ impl PacingSeat {
         }
     }
 
-    /// Observe one `DxgkDdiPresent` call. The first call carrying the
-    /// waitable bit (0x40) creates the shadow `FrameLatencyModel`; every
-    /// call bumps `submits_seen` and feeds one shadow present offer.
-    /// No handle is created and nothing is signaled.
+    /// Observe one `DxgkDdiPresent` call with an explicit waitable
+    /// swapchain fact. Only `WaitableSwapchainFact::Confirmed` creates
+    /// the shadow `FrameLatencyModel`; `Unknown`/`NotWaitable` leave it
+    /// uninitialized (`None`). Every call bumps `submits_seen`. No
+    /// handle is created and nothing is signaled.
+    ///
+    /// The caller derives the fact from
+    /// `waitable_swapchain_fact_from_present_flags` (always `Unknown`
+    /// today: `DXGKARG_PRESENT.Flags` is `DXGK_PRESENTFLAGS`, whose bit
+    /// `0x40` is `LinearToSrgb`, never a DXGI waitable flag; OPEN).
     ///
     /// IRQL: PASSIVE_LEVEL with `state_lock` held.
-    pub(crate) fn on_present_observed(&mut self, flags: u32) {
+    pub(crate) fn on_present_observed(&mut self, waitable: WaitableSwapchainFact) {
         self.submits_seen = self.submits_seen.saturating_add(1);
-        if self.latency.is_none() && flags & WAITABLE_PRESENT_FLAG != 0 {
-            if let Ok(model) = FrameLatencyModel::new(flags) {
+        if self.latency.is_none() && waitable.is_waitable() {
+            if let Ok(model) =
+                FrameLatencyModel::new(DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)
+            {
                 self.latency = Some(model);
             }
         }
@@ -229,7 +235,8 @@ impl PacingSeat {
                 latency.active_in_flight(),
                 latency.failed_frames(),
             ),
-            None => (0, 0, 0, 0),
+            // Explicit unknown/uninitialized code, never code 0 (Accepted).
+            None => (4, 0, 0, 0),
         }
     }
 
@@ -521,7 +528,8 @@ pub(crate) unsafe fn observe_present(h_context: Pvoid, args: Pvoid) {
         // acquisition only raises IRQL (contract in sync.rs).
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let pacing = &mut ctx.vblank_chain.pacing;
-        pacing.on_present_observed(flip_flags);
+        let waitable = waitable_swapchain_fact_from_present_flags(flip_flags);
+        pacing.on_present_observed(waitable);
         latency_key = pacing.latency_log_key();
         latency_fields = pacing.latency_log_fields();
         let decision = pacing.on_present_decision(flip_interval, flip_flags);

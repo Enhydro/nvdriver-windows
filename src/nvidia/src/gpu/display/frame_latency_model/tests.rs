@@ -419,6 +419,28 @@ fn slot_completion_for_maps_every_completion_kind() {
 }
 
 #[test]
+fn present_flags_linear_to_srgb_never_marks_waitable() {
+    // Regression (review §216): DXGKARG_PRESENT.Flags is
+    // DXGK_PRESENTFLAGS, where bit 0x40 is LinearToSrgb (a present
+    // operation flag), not a DXGI waitable-swapchain creation flag.
+    assert_eq!(DXGK_PRESENTFLAGS_LINEAR_TO_SRGB, 0x40);
+    assert_eq!(DXGK_PRESENTFLAGS_LINEAR_TO_SRGB, 1 << 6);
+    for flags in [
+        0u32,
+        DXGK_PRESENTFLAGS_LINEAR_TO_SRGB,
+        DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
+        0xffff_ffff,
+    ] {
+        let fact = waitable_swapchain_fact_from_present_flags(flags);
+        assert_eq!(fact, WaitableSwapchainFact::Unknown);
+        assert!(!fact.is_waitable(), "present flags never prove waitable");
+    }
+    assert!(!WaitableSwapchainFact::Unknown.is_waitable());
+    assert!(!WaitableSwapchainFact::NotWaitable.is_waitable());
+    assert!(WaitableSwapchainFact::Confirmed.is_waitable());
+}
+
+#[test]
 fn cancel_then_present_frees_exactly_one_permit() {
     let mut model = FrameLatencyModel::new(FLAG).unwrap();
     assert_eq!(model.note_present_submitted(), PresentAdmission::Accepted);

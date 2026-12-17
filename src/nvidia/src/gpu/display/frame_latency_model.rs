@@ -58,6 +58,50 @@ use super::flip_chain_model::CompletionKind;
 /// public Learn enum page): 64 (`0x40`).
 pub const DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT: u32 = 64;
 
+/// `DXGK_PRESENTFLAGS.LinearToSrgb` bit (Microsoft Learn
+/// `_DXGK_PRESENTFLAGS` / `DXGKARG_PRESENT`, d3dkmddi.h:
+/// [learn.microsoft.com/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_presentflags](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_presentflags)):
+/// `0x40` (the seventh bit). This is a DXGK present-operation flag, not
+/// a DXGI swap-chain creation flag; the same numeric value as
+/// `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` is a different
+/// namespace and must never be treated as waitable-swapchain evidence.
+pub const DXGK_PRESENTFLAGS_LINEAR_TO_SRGB: u32 = 0x40;
+
+/// What the KMD knows about a present's waitable-swapchain status.
+///
+/// OPEN input: no public KMD-visible signal exists. `DxgkDdiPresent`'s
+/// `DXGKARG_PRESENT.Flags` is `DXGK_PRESENTFLAGS` (for example bit
+/// `0x40` is `LinearToSrgb`), and it does not carry the swap chain's
+/// `DXGI_SWAP_CHAIN_FLAG_*` creation flags. This defaults to `Unknown`
+/// ("not waitable") and is never inferred from present flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitableSwapchainFact {
+    /// Explicitly confirmed waitable swapchain (no public KMD source
+    /// exists today; reserved for a future measured/documented source).
+    Confirmed,
+    /// Explicitly observed as not waitable.
+    NotWaitable,
+    /// Not observable in the KMD DDI: treated as not waitable.
+    Unknown,
+}
+
+impl WaitableSwapchainFact {
+    /// True only for an explicit `Confirmed` fact.
+    pub const fn is_waitable(self) -> bool {
+        matches!(self, Self::Confirmed)
+    }
+}
+
+/// Map `DXGKARG_PRESENT.Flags` (`DXGK_PRESENTFLAGS`) to a waitable-swapchain
+/// fact. Always `Unknown` (not waitable): present flags are a DXGK
+/// operation bitfield (`LinearToSrgb` bit `0x40`), never DXGI swap-chain
+/// creation flags, and no public KMD-visible waitable signal exists.
+pub const fn waitable_swapchain_fact_from_present_flags(
+    _present_flags: u32,
+) -> WaitableSwapchainFact {
+    WaitableSwapchainFact::Unknown
+}
+
 /// Default per-swapchain maximum frame latency for waitable swapchains
 /// (`IDXGISwapChain2::SetMaximumFrameLatency` / DXGI 1.3 guide): 1.
 pub const DEFAULT_MAX_FRAME_LATENCY: u32 = 1;

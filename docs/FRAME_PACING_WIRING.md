@@ -50,18 +50,33 @@ runtime claim stays an OPEN item or a shadow-only klog record.
   `submitted == completed + failed_frames + retired_frames + active`,
   and `slot_completion_for(CompletionKind)` (one-way dependency:
   latency names `CompletionKind`, flip chain never names latency).
-- Kernel seat: `latency: Option<FrameLatencyModel>` (created on the
-  first `DxgkDdiPresent` whose `Flags +0x6C` carries the waitable bit
-  `0x40`), `submits_seen: u64`. No handle, no signaling, no object.
+- Kernel seat: `latency: Option<FrameLatencyModel>` (only created on
+  an explicit `WaitableSwapchainFact::Confirmed`; stays `None` /
+  uninitialized in this seat today), `submits_seen: u64`. No handle,
+  no signaling, no object.
+- **Corrected waitable input (review §216)**: `DXGKARG_PRESENT.Flags`
+  (`Flags +0x6C`) is `DXGK_PRESENTFLAGS`, NOT a DXGI swap-chain
+  creation flag word. Public source: Microsoft Learn
+  `_DXGK_PRESENTFLAGS` (d3dkmddi.h) defines bit `0x40` (seventh bit) as
+  `LinearToSrgb`, not waitable-swapchain evidence. There is no public
+  KMD-visible waitable-swapchain signal in the present DDI, so
+  `waitable_swapchain_fact_from_present_flags` returns the explicit
+  OPEN `WaitableSwapchainFact::Unknown` (defaults to "not waitable",
+  never inferred from flags); `latency` remains uninitialized and
+  `on_completion_mapped` has no model to update. Regression test
+  `present_flags_linear_to_srgb_never_marks_waitable` pins that
+  `LinearToSrgb` (and any present flags) alone never marks waitable.
 - Feed: `on_present_observed` from `DxgkDdiPresent` (PASSIVE,
-  `state_lock` held only for the pure update); `on_completion_mapped`
-  from every flip-chain terminal completion batch (hardware vblank,
-  program-refusal, TDR/stop drain, mode-change flush). Stop/TDR
-  drains call `latency.drain_failed_honest()` (permits go to 0 and
-  stay 0; failed is terminal).
+  `state_lock` held only for the pure update) takes the explicit fact;
+  `on_completion_mapped` from every flip-chain terminal completion
+  batch (hardware vblank, program-refusal, TDR/stop drain, mode-change
+  flush). Stop/TDR drains call `latency.drain_failed_honest()` (permits
+  go to 0 and stay 0; failed is terminal).
 - Log (change-gated): `PaceLat` fields `(admission, permits,
   active_in_flight, failed_frames)`; admission codes 0 Accepted,
-  1 WouldBlock, 2 FailedHonest, 3 completion refused (shadow-only).
+  1 WouldBlock, 2 FailedHonest, 3 completion refused, 4
+  uninitialized/unknown waitable status (used while `latency` is
+  `None`, so an unobservable swapchain is never reported as Accepted).
 - Combined drain test (core) pins submit 3 → flip 1 → cancel 1 →
   TDR-drain: stats committed 1, latency failed_frames 1, retired 1,
   permits 0, `slot_free() == false`.
@@ -248,7 +263,9 @@ test red, then the tree was restored clean:
 - WI-1: feed increments on `note_sync_sample`; snapshot accepts
   backwards QPC — RED.
 - WI-2: `FailedHonest`->`Presented` mapping; retired counted as
-  completed; zero-in-flight completion accepted — RED.
+  completed; zero-in-flight completion accepted; waitable mapping
+  returns `Confirmed` when `DXGK_PRESENTFLAGS.LinearToSrgb` (0x40) is
+  set — RED (the regression test catches the §216 namespace defect).
 - WI-3: `apply_decision` pushes on `WouldBlock`; flags mask removed — RED.
 - WI-4: extractor swaps min/max; eligibility skips `caps_allow_tearing`;
   truncated block returns a clamped range — RED.
@@ -280,6 +297,11 @@ test red, then the tree was restored clean:
 
 - OQ-P1 wrap policy (landed low32 + disjoint-on-wrap default).
 - OQ-P2 swapchain max-latency upper bound (fail-closed 1..=16).
+- Waitable-swapchain KMD observation source (OPEN): no public
+  KMD-visible signal exists in the present DDI; `DXGKARG_PRESENT.Flags`
+  is `DXGK_PRESENTFLAGS` (bit 0x40 = `LinearToSrgb`). The latency
+  shadow stays uninitialized (`Unknown` -> not waitable) until a
+  documented source is pinned; never infer from flags.
 - OQ-P3 interval-0 discard vs CP-3 Accepted tokens (shadow only).
 - OQ-P4 `CheckFeatureSupport(PRESENT_ALLOW_TEARING)` carrier +
   `FlipCaps`/`FlipImmediateMmIo` enablement (`caps_allow_tearing=false`).
