@@ -413,7 +413,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `GspWprQ` | `kernel-wddm/src/gsp_session.rs:590` | record |  |
 | `GspWprUp` | `kernel-wddm/src/gsp_session.rs:1016` | record |  |
 | `HookMJ` | `kernel-wddm/src/dxgk.rs:1735` | record |  |
-| `HookMJ` | `kernel-wddm/src/dxgk/kmdod.rs:282` | record |  |
+| `HookMJ` | `kernel-wddm/src/dxgk/kmdod.rs:277` | record |  |
 | `HwCh` | `kernel-wddm/src/hw_exec.rs:1530` | record |  |
 | `HwEng` | `kernel-wddm/src/hw_exec.rs:1624` | record | // sending SET_OBJECT(subch 4, 0xcab5) on GR0 runlist causes Xid 32! |
 | `HwEng` | `kernel-wddm/src/hw_exec.rs:1667` | record |  |
@@ -436,14 +436,14 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `IsSupVPn` | `kernel-wddm/src/dxgk.rs:2777` | record |  |
 | `KdAdpCap` | `kernel-wddm/src/dxgk.rs:4324` | record |  |
 | `KdCommit` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:657` | record |  |
-| `KdCtlInt` | `kernel-wddm/src/dxgk/kmdod.rs:168` | record |  |
+| `KdCtlInt` | `kernel-wddm/src/dxgk/kmdod.rs:163` | record |  |
 | `KdEnRet` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:552` | record |  |
 | `KdEnRet` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:571` | record |  |
 | `KdEnum` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:541` | record |  |
-| `KdFn1` | `kernel-wddm/src/dxgk/kmdod.rs:247` | record |  |
-| `KdFn2` | `kernel-wddm/src/dxgk/kmdod.rs:254` | record |  |
+| `KdFn1` | `kernel-wddm/src/dxgk/kmdod.rs:242` | record |  |
+| `KdFn2` | `kernel-wddm/src/dxgk/kmdod.rs:249` | record |  |
 | `KdHpd` | `kernel-wddm/src/dxgk.rs:2530` | record |  |
-| `KdInit` | `kernel-wddm/src/dxgk/kmdod.rs:270` | record |  |
+| `KdInit` | `kernel-wddm/src/dxgk/kmdod.rs:265` | record |  |
 | `KdIsSup` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:213` | record |  |
 | `KdMonMd` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:351` | record |  |
 | `KdNoMon` | `kernel-wddm/src/dxgk.rs:2878` | record |  |

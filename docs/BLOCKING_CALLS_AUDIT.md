@@ -31,7 +31,7 @@ Totals: 118 handlers, 15 findings (15 baselined, 0 new, 0 stale baseline entries
 | 9 | `dxgk_ddi_set_target_content_type` | `kernel-wddm/src/dxgk.rs:8188` | 200 | 0 us | 1 |
 | 10 | `dxgk_ddi_set_target_analog_copy_protection` | `kernel-wddm/src/dxgk.rs:8195` | 200 | 0 us | 1 |
 | 11 | `dxgk_ddi_set_target_adjusted_colorimetry` | `kernel-wddm/src/dxgk.rs:8202` | 200 | 0 us | 1 |
-| 12 | `kmdod_noop_success` | `kernel-wddm/src/dxgk/kmdod.rs:156` | 200 | 0 us | 1 |
+| 12 | `kmdod_noop_success` | `kernel-wddm/src/dxgk/kmdod.rs:151` | 200 | 0 us | 1 |
 | 13 | `vidpn_accept` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:664` | 200 | 0 us | 1 |
 | 14 | `dxgk_ddi_start_device` | `kernel-wddm/src/dxgk.rs:1801` | 100 | 15650010 us | 2 |
 | 15 | `nvwin_major_dispatch` | `kernel-wddm/src/admin.rs:677` | 0 | 0 us | 0 |
@@ -61,7 +61,7 @@ Totals: 118 handlers, 15 findings (15 baselined, 0 new, 0 stale baseline entries
 | `dxgk_ddi_set_target_content_type` (kernel-wddm/src/dxgk.rs:8188) | stub_success_no_signal | `dxgk_ddi_set_target_content_type` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:8188` | 0 |
 | `dxgk_ddi_set_target_analog_copy_protection` (kernel-wddm/src/dxgk.rs:8195) | stub_success_no_signal | `dxgk_ddi_set_target_analog_copy_protection` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:8195` | 0 |
 | `dxgk_ddi_set_target_adjusted_colorimetry` (kernel-wddm/src/dxgk.rs:8202) | stub_success_no_signal | `dxgk_ddi_set_target_adjusted_colorimetry` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:8202` | 0 |
-| `kmdod_noop_success` (kernel-wddm/src/dxgk/kmdod.rs:156) | stub_success_no_signal | `kmdod_noop_success` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk/kmdod.rs:156` | 0 |
+| `kmdod_noop_success` (kernel-wddm/src/dxgk/kmdod.rs:151) | stub_success_no_signal | `kmdod_noop_success` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk/kmdod.rs:151` | 0 |
 | `vidpn_accept` (kernel-wddm/src/dxgk/kmdod/vidpn.rs:664) | stub_success_no_signal | `vidpn_accept` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk/kmdod/vidpn.rs:664` | 0 |
 | `dxgk_ddi_start_device` (kernel-wddm/src/dxgk.rs:1801) | large_delay | `dxgk_ddi_start_device` | KeDelayExecutionThread 250000us at `kernel-wddm/src/dxgk.rs:2030` | 250000 |
 | `dxgk_ddi_start_device` (kernel-wddm/src/dxgk.rs:1801) | large_delay | `try_function_level_reset` | KeWaitForSingleObject timeout 5000000us at `kernel-wddm/src/pci.rs:255` | 5000000 |
