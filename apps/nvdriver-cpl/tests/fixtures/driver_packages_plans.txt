@@ -1,0 +1,18 @@
+Dry-run plan (executed: no; requires elevation: true): pnputil /add-driver oem43.inf /install
+  explanation: Stages oem43.inf (Example Graphics Corp, version 0.1.0.0) and installs it only if it is the highest-ranked matching package.
+  explanation: Inventory signer field: Example Test Publisher.
+  explanation: This package rank Some(2) is lower than oem44.inf rank Some(3); pnputil /install will not take effect for a lower-ranked package.
+  blocked reason: not elevated: elevation has not been checked; this dry-run plan spawns nothing
+Dry-run plan (executed: no; requires elevation: true): (no command generated; manual action only)
+  explanation: Device Manager Roll Back Driver (DiRollbackDriver) swaps in the backup package Windows designated after a successful install on a functioning device; an older package in the store (oem43.inf) is not sufficient.
+  explanation: No PnPUtil rollback verb exists for this action, so no argv is generated; perform the rollback manually in Device Manager only after verifying designation.
+  blocked reason: rollback backup is not designated for this loaded package (or the package is not loaded); rollback is unavailable
+  blocked reason: no public PnPUtil rollback verb exists; manual Device Manager action only
+  blocked reason: not elevated: elevation has not been checked; this dry-run plan spawns nothing
+Dry-run plan (executed: no; requires elevation: true): pnputil /delete-driver oem43.inf /uninstall
+  explanation: Deletes oem43.inf from the Driver Store and, on Windows 10 1607+, uninstalls it from devices using it; Device Manager or Basic Display fallback may be required after removal.
+  explanation: This package is reported as loaded; removing an active display driver can leave the system on Microsoft Basic Display until a replacement is installed.
+  blocked reason: not elevated: elevation has not been checked; this dry-run plan spawns nothing
+Dry-run plan (executed: no; requires elevation: true): pnputil /disable-device PCI\VEN_0000&DEV_0000\1
+  explanation: Disables the named device instance; this drives StopDevice and does not delete the driver package.
+  blocked reason: not elevated: elevation has not been checked; this dry-run plan spawns nothing

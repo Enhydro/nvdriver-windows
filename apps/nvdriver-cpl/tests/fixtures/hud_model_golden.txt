@@ -1,0 +1,9 @@
+Desktop HUD view model (no window opened; no capture, injection, or input hook)
+Source: mock (deterministic offline fixture)
+Stale: no
+  Temperature: 42 C [mock]
+  GPU utilization: 14% [mock]
+  VRAM used/total: 772 / 8192 MiB [mock]
+  Power: 85000 mW [mock]
+  SM clock: 1800 MHz [mock]
+  Memory clock: 7000 MHz [mock]

@@ -339,6 +339,19 @@ impl GpuStatusView {
         Self::from_snapshot(adapter, &snapshot_from_telemetry(telemetry))
     }
 
+    /// Builds a view from the adapter query plus optional telemetry. When
+    /// telemetry is unavailable, every telemetry field stays unavailable instead
+    /// of substituting a synthetic value.
+    pub fn from_adapter_optional(adapter: &AdapterInfo, telemetry: Option<Telemetry>) -> Self {
+        match telemetry {
+            Some(telemetry) => Self::from_adapter(adapter, telemetry),
+            None => Self::from_snapshot(
+                adapter,
+                &nv_win_core::gpu::telemetry::GpuTelemetrySnapshot::default(),
+            ),
+        }
+    }
+
     pub fn from_snapshot(
         adapter: &AdapterInfo,
         snapshot: &nv_win_core::gpu::telemetry::GpuTelemetrySnapshot,
@@ -387,7 +400,7 @@ impl GpuStatusView {
                 display(self.reported_power_state_raw.map(u32::from))
             ),
             format!(
-                "Power lifecycle model scenario: {}",
+                "Power lifecycle model scenario: {} (offline model example; not live adapter state)",
                 self.lifecycle.scenario
             ),
             format!(
@@ -395,11 +408,13 @@ impl GpuStatusView {
                 self.lifecycle
                     .live_kmd_state
                     .as_deref()
-                    .unwrap_or("unavailable")
+                    .map_or_else(|| "unavailable (not available)".to_owned(), str::to_owned)
             ),
             format!(
                 "Physical location: {}",
-                self.pci_location.as_deref().unwrap_or("unavailable")
+                self.pci_location
+                    .as_deref()
+                    .unwrap_or("unavailable (not available)")
             ),
             format!("Temperature: {} C", display(self.temperature_c)),
             format!("Power draw: {} mW", display(self.power_mw)),
@@ -439,27 +454,10 @@ impl GpuStatusView {
                     value.map(|percent| format!("Engine node {node}: {percent}%"))
                 }),
         );
-        lines.push(format!(
-            "Offline model ({}) throttle mask: {:#x}; ECC: {}; NVENC/NVDEC/OFA: {}/{}/{}; NVENC session model: {}",
-            self.offline_models.architecture,
-            self.offline_models.throttle_mask,
-            self.offline_models.ecc_state,
-            self.offline_models.nvenc_count,
-            self.offline_models.nvdec_count,
-            self.offline_models.ofa_count,
-            self.offline_models.nvenc_sessions_max
-        ));
-        lines.push(format!(
-            "Offline throttle reasons: {}",
-            self.offline_models.throttle_status
-        ));
-        lines.push(format!(
-            "Synthetic VRAM/BAR1: {} / {} MiB ReBAR vs {} MiB fallback; BAR init plan: {} steps",
-            self.offline_models.vram_bytes / (1024 * 1024),
-            self.offline_models.rebar_bar1_bytes / (1024 * 1024),
-            self.offline_models.fallback_bar1_bytes / (1024 * 1024),
-            self.offline_models.bar_init_step_count
-        ));
+        lines.push(
+            "Offline model diagnostics are not adapter data; use CLI policy/video/memory/bar-init for model-only output."
+                .to_owned(),
+        );
         lines
     }
 }
@@ -499,6 +497,12 @@ fn snapshot_from_telemetry(
         memory_util_percent: telemetry.mem_util_pct,
         encode_util_percent: telemetry.enc_util_pct,
         decode_util_percent: telemetry.dec_util_pct,
+        pcie_link_speed_code: telemetry
+            .pcie_gen
+            .and_then(|value| u8::try_from(value).ok()),
+        pcie_link_width_lanes: telemetry
+            .pcie_width
+            .and_then(|value| u8::try_from(value).ok()),
         memory: dedicated.map(|pool| MemoryUsage {
             dedicated: Some(pool),
             shared: None,
@@ -508,7 +512,10 @@ fn snapshot_from_telemetry(
 }
 
 fn display(value: Option<u32>) -> String {
-    value.map_or_else(|| "unavailable".to_owned(), |n| n.to_string())
+    value.map_or_else(
+        || "unavailable (not available)".to_owned(),
+        |n| n.to_string(),
+    )
 }
 
 #[cfg(test)]
@@ -674,9 +681,8 @@ mod tests {
             p2p_caps_mask: None,
         };
         let view = GpuStatusView::from_adapter(&adapter, Telemetry::default());
-        assert!(view
-            .lines()
-            .iter()
-            .any(|line| line.starts_with("Offline throttle reasons: ") && line.contains("unavailable")));
+        assert!(view.lines().iter().any(|line| {
+            line == "Offline model diagnostics are not adapter data; use CLI policy/video/memory/bar-init for model-only output."
+        }));
     }
 }

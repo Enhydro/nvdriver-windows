@@ -70,6 +70,9 @@ pub struct Telemetry {
     pub enc_util_pct: Option<u32>,
     pub dec_util_pct: Option<u32>,
     pub nvenc_sessions_max: Option<u32>,
+    pub pcie_gen: Option<u32>,
+    pub pcie_width: Option<u32>,
+    pub ecc_errors: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -183,6 +186,9 @@ impl Default for MockBackend {
                 enc_util_pct: Some(0),
                 dec_util_pct: Some(0),
                 nvenc_sessions_max: Some(u16::MAX as u32),
+                pcie_gen: None,
+                pcie_width: None,
+                ecc_errors: None,
             },
             tuning: TuningState {
                 power_limit_mw: 220_000,
@@ -274,26 +280,47 @@ impl GpuControlBackend for MockBackend {
             .iter()
             .find(|adapter| adapter.adapter_id == adapter_id)
             .ok_or_else(|| BackendError(format!("unknown adapter id {adapter_id:#x}")))?;
+        let hex_or_missing = |value: Option<u32>| {
+            value.map_or_else(|| "unavailable".to_owned(), |value| format!("{value:#x}"))
+        };
+        let state_or_missing = |value: Option<u8>| {
+            value.map_or_else(|| "unavailable".to_owned(), |value| value.to_string())
+        };
+        let rebar_or_missing = |value: Option<u32>| {
+            value.map_or_else(|| "unavailable".to_owned(), |value| value.to_string())
+        };
+        let decimal_or_missing = |value: Option<u32>| {
+            value.map_or_else(|| "unavailable".to_owned(), |value| value.to_string())
+        };
         Ok(vec![
             format!(
-                "P2P raw capability mask: {:#x} (mock; request semantics unverified)",
-                adapter.p2p_caps_mask.unwrap_or_default()
+                "P2P raw capability mask: {} (mock fixture; request semantics unverified)",
+                hex_or_missing(adapter.p2p_caps_mask)
             ),
             format!(
-                "System feature mask: {:#x} (mock raw query model)",
-                adapter.feature_mask.unwrap_or_default()
+                "System feature mask: {} (mock fixture raw query model)",
+                hex_or_missing(adapter.feature_mask)
             ),
             format!(
-                "WDDM capability mask: {:#x} (mock raw query model)",
-                adapter.wddm_caps_mask.unwrap_or_default()
+                "WDDM capability mask: {} (mock fixture raw query model)",
+                hex_or_missing(adapter.wddm_caps_mask)
             ),
             format!(
-                "CUDA API version: {} (mock raw integer)",
-                adapter.cuda_api_version.unwrap_or_default()
+                "CUDA API version: {} (mock fixture raw integer)",
+                decimal_or_missing(adapter.cuda_api_version)
             ),
-            "Resizable BAR: mock raw query state 1".to_owned(),
-            "TCC: mock raw query state 1".to_owned(),
-            "NVENC: mock queried session limit 65535".to_owned(),
+            format!(
+                "Resizable BAR: mock fixture raw query state {}",
+                rebar_or_missing(adapter.rebar_state)
+            ),
+            format!(
+                "TCC: mock fixture raw query state {}",
+                state_or_missing(adapter.tcc_mode_state)
+            ),
+            format!(
+                "NVENC: mock fixture queried session limit {}",
+                decimal_or_missing(adapter.nvenc_sessions_max)
+            ),
             "Fan/power/clock setters: mock backend only".to_owned(),
         ])
     }
@@ -695,6 +722,9 @@ impl GpuControlBackend for WinBackend {
             nvenc_sessions_max: nvenc
                 .map(|value| value.sessions_max)
                 .or_else(|| utilization.map(|value| value.nvenc_sessions_max)),
+            pcie_gen: Some(snapshot.pcie_gen),
+            pcie_width: Some(snapshot.pcie_width),
+            ecc_errors: Some(snapshot.ecc_errors),
         })
     }
 

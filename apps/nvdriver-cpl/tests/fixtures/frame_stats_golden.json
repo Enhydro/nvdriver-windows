@@ -1,0 +1,1 @@
+{"command":"frame-stats","ok":true,"semantic":"displayed_frame_cadence","source":"synthetic_offline_model","capture_performed":false,"samples":6,"duplicates_dropped":0,"stale_dropped":0,"gaps_noted":0,"segments":1,"fps":60.000,"one_pct_low":60.000,"jitter_ms":0.000}

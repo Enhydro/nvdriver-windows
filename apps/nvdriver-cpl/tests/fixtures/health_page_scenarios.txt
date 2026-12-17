@@ -1,0 +1,254 @@
+=== healthy ===
+Source: mock fixture backend (deterministic test/demo values; NOT live KMD or OS data)
+Driver health state: driver_active [mock]
+Problem code: 0 (CM_PROB_NONE) [mock]
+Problem class: none [mock]
+Display attribution: UNKNOWN — ccd_luid_to_nvadmin_mapping_unverified [unverified; identity_mapping=unverified]
+Evidence: provider: nvdriver_wddm (mock) [mock]
+Evidence: driver version: 0.1.0 [mock]
+Evidence: driver date: 2026-01-01 [mock]
+Evidence: problem code: 0 (CM_PROB_NONE) [mock]
+Evidence: service state: running [mock]
+Evidence: safe boot: normal [mock]
+Evidence: adapter/backend: adapter_present=yes backend_present=yes [mock]
+Evidence: display provider: our_driver [mock]
+Evidence: identity mapping: not available (unavailable (no input supplied))
+Action 1: [display_attribution_unknown] Active display-path attribution is UNKNOWN — The injected driver record says active, but the CCD LUID to NvAdmin adapter ID mapping is unverified. This cannot prove our KMD is driving the panel or that Tier-1 scanout is not dark; check Display/Scanout Status and VM evidence instead of assuming. (guidance only; panel executed: false)
+Guidance only: mutating actions taken = false; KMD debug allowed in safe mode = false. No command is executed by the panel.
+=== basic-display ===
+Source: mock fixture backend (deterministic test/demo values; NOT live KMD or OS data)
+Driver health state: basic_display_fallback [mock]
+Problem code: not available (none supplied)
+Problem class: not available (UNKNOWN)
+Display attribution: basic_display_reported — display_provider_reports_basic_display [unverified; identity_mapping=unverified]
+Evidence: provider: not available (unavailable (no input supplied))
+Evidence: driver version: not available (unavailable (no input supplied))
+Evidence: driver date: not available (unavailable (no input supplied))
+Evidence: problem code: not available (unavailable (no input supplied))
+Evidence: service state: absent [mock]
+Evidence: safe boot: normal [mock]
+Evidence: adapter/backend: adapter_present=no backend_present=no [mock]
+Evidence: display provider: microsoft_basic_display [mock]
+Evidence: identity mapping: not available (unavailable (no input supplied))
+Action 1: [basic_display_recovery] Recover from BasicDisplay fallback — Microsoft Basic Display Driver is the safe-mode/setup fallback when the IHV driver is absent, broken, or disabled. Export diagnostics first, then use Device Manager or an elevated prompt manually. This panel never executes these commands. (guidance only; panel executed: false)
+Action 2: [rollback_guidance] Check Device Manager Roll Back Driver — Rollback is available only when Windows designated a backup after a successful install and a functioning device; an older package in the Driver Store is not sufficient. (guidance only; panel executed: false)
+Action 3: [disable_device] Disable the NVIDIA device (manual, elevated) — Run manually only if you intend to stop the device; this is guidance, not an action taken by the panel. (guidance only; panel executed: false); copyable command (not executed): pnputil /disable-device <device-instance-id>
+Action 4: [delete_driver_package] Delete the driver package (manual, elevated) — Device uninstall alone leaves the package in the Driver Store; deleting the package explicitly is the documented way to prevent PnP from reinstalling it. Verify the oem-number first. (guidance only; panel executed: false); copyable command (not executed): pnputil /delete-driver <oem-number>.inf /uninstall
+Action 5: [scan_devices] Scan for hardware changes (manual, elevated) — Use this after removing the package to let Windows enumerate the device again. (guidance only; panel executed: false); copyable command (not executed): pnputil /scan-devices
+Action 6: [reinstall_driver_package] Reinstall the signed driver package (manual, elevated) — Install from the package directory with a properly signed INF. Keep test-signing/signing changes in a disposable VM, never a host workaround. (guidance only; panel executed: false); copyable command (not executed): pnputil /add-driver <package>.inf /install
+Action 7: [enable_or_restart_device] Enable or restart the device (manual, elevated) — After installation, enable the device or restart it if it was disabled. (guidance only; panel executed: false); copyable command (not executed): pnputil /enable-device <device-instance-id>
+Action 8: [export_diagnostics] Export the redacted diagnostics bundle — Collect driver health, device problem code, and source labels before and after manual recovery. The bundle is never uploaded automatically. (guidance only; panel executed: false)
+Guidance only: mutating actions taken = false; KMD debug allowed in safe mode = false. No command is executed by the panel.
+=== safe-mode ===
+Source: mock fixture backend (deterministic test/demo values; NOT live KMD or OS data)
+Driver health state: safe_mode_basic_display [mock]
+Problem code: not available (none supplied)
+Problem class: not available (UNKNOWN)
+Display attribution: basic_display_reported — display_provider_reports_basic_display [unverified; identity_mapping=unverified]
+Evidence: provider: not available (unavailable (no input supplied))
+Evidence: driver version: not available (unavailable (no input supplied))
+Evidence: driver date: not available (unavailable (no input supplied))
+Evidence: problem code: not available (unavailable (no input supplied))
+Evidence: service state: absent [mock]
+Evidence: safe boot: minimal [mock]
+Evidence: adapter/backend: adapter_present=no backend_present=no [mock]
+Evidence: display provider: microsoft_basic_display [mock]
+Evidence: identity mapping: not available (unavailable (no input supplied))
+Action 1: [safe_mode_do_not_debug] Do not debug the KMD in safe mode — Windows safe mode loads only trusted drivers including Microsoft Basic Display Driver. Our demand-start KMD is not expected to run in safe mode; recovery there is disable/uninstall/reinstall, never debugging the driver in safe mode. (guidance only; panel executed: false)
+Action 2: [safe_mode_exit_manually] Return to normal Windows manually — Return to normal Windows before reinstalling the driver. This panel will not reboot the host and will not change bcdedit, Secure Boot, or test-signing. (guidance only; panel executed: false)
+Action 3: [basic_display_recovery] Recover from BasicDisplay fallback — Microsoft Basic Display Driver is the safe-mode/setup fallback when the IHV driver is absent, broken, or disabled. Export diagnostics first, then use Device Manager or an elevated prompt manually. This panel never executes these commands. (guidance only; panel executed: false)
+Action 4: [rollback_guidance] Check Device Manager Roll Back Driver — Rollback is available only when Windows designated a backup after a successful install and a functioning device; an older package in the Driver Store is not sufficient. (guidance only; panel executed: false)
+Action 5: [disable_device] Disable the NVIDIA device (manual, elevated) — Run manually only if you intend to stop the device; this is guidance, not an action taken by the panel. (guidance only; panel executed: false); copyable command (not executed): pnputil /disable-device <device-instance-id>
+Action 6: [delete_driver_package] Delete the driver package (manual, elevated) — Device uninstall alone leaves the package in the Driver Store; deleting the package explicitly is the documented way to prevent PnP from reinstalling it. Verify the oem-number first. (guidance only; panel executed: false); copyable command (not executed): pnputil /delete-driver <oem-number>.inf /uninstall
+Action 7: [scan_devices] Scan for hardware changes (manual, elevated) — Use this after removing the package to let Windows enumerate the device again. (guidance only; panel executed: false); copyable command (not executed): pnputil /scan-devices
+Action 8: [reinstall_driver_package] Reinstall the signed driver package (manual, elevated) — Install from the package directory with a properly signed INF. Keep test-signing/signing changes in a disposable VM, never a host workaround. (guidance only; panel executed: false); copyable command (not executed): pnputil /add-driver <package>.inf /install
+Action 9: [enable_or_restart_device] Enable or restart the device (manual, elevated) — After installation, enable the device or restart it if it was disabled. (guidance only; panel executed: false); copyable command (not executed): pnputil /enable-device <device-instance-id>
+Guidance only: mutating actions taken = false; KMD debug allowed in safe mode = false. No command is executed by the panel.
+=== safe-mode-driver ===
+Source: mock fixture backend (deterministic test/demo values; NOT live KMD or OS data)
+Driver health state: safe_mode_driver_reported [mock]
+Problem code: 0 (CM_PROB_NONE) [mock]
+Problem class: none [mock]
+Display attribution: UNKNOWN — ccd_luid_to_nvadmin_mapping_unverified [unverified; identity_mapping=unverified]
+Evidence: provider: nvdriver_wddm (mock) [mock]
+Evidence: driver version: 0.1.0 [mock]
+Evidence: driver date: 2026-01-01 [mock]
+Evidence: problem code: 0 (CM_PROB_NONE) [mock]
+Evidence: service state: running [mock]
+Evidence: safe boot: minimal [mock]
+Evidence: adapter/backend: adapter_present=yes backend_present=yes [mock]
+Evidence: display provider: our_driver [mock]
+Evidence: identity mapping: not available (unavailable (no input supplied))
+Action 1: [safe_mode_do_not_debug] Do not debug the KMD in safe mode — Windows safe mode loads only trusted drivers including Microsoft Basic Display Driver. Our demand-start KMD is not expected to run in safe mode; recovery there is disable/uninstall/reinstall, never debugging the driver in safe mode. (guidance only; panel executed: false)
+Action 2: [safe_mode_exit_manually] Return to normal Windows manually — Return to normal Windows before reinstalling the driver. This panel will not reboot the host and will not change bcdedit, Secure Boot, or test-signing. (guidance only; panel executed: false)
+Action 3: [basic_display_recovery] Recover from BasicDisplay fallback — Microsoft Basic Display Driver is the safe-mode/setup fallback when the IHV driver is absent, broken, or disabled. Export diagnostics first, then use Device Manager or an elevated prompt manually. This panel never executes these commands. (guidance only; panel executed: false)
+Action 4: [rollback_guidance] Check Device Manager Roll Back Driver — Rollback is available only when Windows designated a backup after a successful install and a functioning device; an older package in the Driver Store is not sufficient. (guidance only; panel executed: false)
+Action 5: [disable_device] Disable the NVIDIA device (manual, elevated) — Run manually only if you intend to stop the device; this is guidance, not an action taken by the panel. (guidance only; panel executed: false); copyable command (not executed): pnputil /disable-device <device-instance-id>
+Action 6: [delete_driver_package] Delete the driver package (manual, elevated) — Device uninstall alone leaves the package in the Driver Store; deleting the package explicitly is the documented way to prevent PnP from reinstalling it. Verify the oem-number first. (guidance only; panel executed: false); copyable command (not executed): pnputil /delete-driver <oem-number>.inf /uninstall
+Action 7: [scan_devices] Scan for hardware changes (manual, elevated) — Use this after removing the package to let Windows enumerate the device again. (guidance only; panel executed: false); copyable command (not executed): pnputil /scan-devices
+Action 8: [reinstall_driver_package] Reinstall the signed driver package (manual, elevated) — Install from the package directory with a properly signed INF. Keep test-signing/signing changes in a disposable VM, never a host workaround. (guidance only; panel executed: false); copyable command (not executed): pnputil /add-driver <package>.inf /install
+Action 9: [enable_or_restart_device] Enable or restart the device (manual, elevated) — After installation, enable the device or restart it if it was disabled. (guidance only; panel executed: false); copyable command (not executed): pnputil /enable-device <device-instance-id>
+Guidance only: mutating actions taken = false; KMD debug allowed in safe mode = false. No command is executed by the panel.
+=== disabled ===
+Source: mock fixture backend (deterministic test/demo values; NOT live KMD or OS data)
+Driver health state: driver_disabled [mock]
+Problem code: 22 (CM_PROB_DISABLED) [mock]
+Problem class: disabled [mock]
+Display attribution: basic_display_reported — display_provider_reports_basic_display [unverified; identity_mapping=unverified]
+Evidence: provider: nvdriver_wddm (mock) [mock]
+Evidence: driver version: 0.1.0 [mock]
+Evidence: driver date: 2026-01-01 [mock]
+Evidence: problem code: 22 (CM_PROB_DISABLED) [mock]
+Evidence: service state: disabled [mock]
+Evidence: safe boot: normal [mock]
+Evidence: adapter/backend: adapter_present=no backend_present=no [mock]
+Evidence: display provider: microsoft_basic_display [mock]
+Evidence: identity mapping: not available (unavailable (no input supplied))
+Action 1: [basic_display_recovery] Recover from BasicDisplay fallback — Microsoft Basic Display Driver is the safe-mode/setup fallback when the IHV driver is absent, broken, or disabled. Export diagnostics first, then use Device Manager or an elevated prompt manually. This panel never executes these commands. (guidance only; panel executed: false)
+Action 2: [rollback_guidance] Check Device Manager Roll Back Driver — Rollback is available only when Windows designated a backup after a successful install and a functioning device; an older package in the Driver Store is not sufficient. (guidance only; panel executed: false)
+Action 3: [disable_device] Disable the NVIDIA device (manual, elevated) — Run manually only if you intend to stop the device; this is guidance, not an action taken by the panel. (guidance only; panel executed: false); copyable command (not executed): pnputil /disable-device <device-instance-id>
+Action 4: [delete_driver_package] Delete the driver package (manual, elevated) — Device uninstall alone leaves the package in the Driver Store; deleting the package explicitly is the documented way to prevent PnP from reinstalling it. Verify the oem-number first. (guidance only; panel executed: false); copyable command (not executed): pnputil /delete-driver <oem-number>.inf /uninstall
+Action 5: [scan_devices] Scan for hardware changes (manual, elevated) — Use this after removing the package to let Windows enumerate the device again. (guidance only; panel executed: false); copyable command (not executed): pnputil /scan-devices
+Action 6: [reinstall_driver_package] Reinstall the signed driver package (manual, elevated) — Install from the package directory with a properly signed INF. Keep test-signing/signing changes in a disposable VM, never a host workaround. (guidance only; panel executed: false); copyable command (not executed): pnputil /add-driver <package>.inf /install
+Action 7: [enable_or_restart_device] Enable or restart the device (manual, elevated) — After installation, enable the device or restart it if it was disabled. (guidance only; panel executed: false); copyable command (not executed): pnputil /enable-device <device-instance-id>
+Action 8: [enable_device] Enable the disabled device (manual) — Device Manager or an elevated pnputil command can re-enable it after you confirm why it was disabled. (guidance only; panel executed: false); copyable command (not executed): pnputil /enable-device <device-instance-id>
+Action 9: [restart_device] Restart the device if enabling is insufficient (manual) — Use only after confirming the device node is the NVIDIA adapter. (guidance only; panel executed: false); copyable command (not executed): pnputil /restart-device <device-instance-id>
+Action 10: [export_diagnostics] Export the redacted diagnostics bundle — Collect driver health, device problem code, and source labels before and after manual recovery. The bundle is never uploaded automatically. (guidance only; panel executed: false)
+Guidance only: mutating actions taken = false; KMD debug allowed in safe mode = false. No command is executed by the panel.
+=== failed-start ===
+Source: mock fixture backend (deterministic test/demo values; NOT live KMD or OS data)
+Driver health state: driver_start_failed [mock]
+Problem code: 10 (CM_PROB_FAILED_START) [mock]
+Problem class: start_failed [mock]
+Display attribution: basic_display_reported — display_provider_reports_basic_display [unverified; identity_mapping=unverified]
+Evidence: provider: nvdriver_wddm (mock) [mock]
+Evidence: driver version: 0.1.0 [mock]
+Evidence: driver date: 2026-01-01 [mock]
+Evidence: problem code: 10 (CM_PROB_FAILED_START) [mock]
+Evidence: service state: stopped [mock]
+Evidence: safe boot: normal [mock]
+Evidence: adapter/backend: adapter_present=no backend_present=no [mock]
+Evidence: display provider: microsoft_basic_display [mock]
+Evidence: identity mapping: not available (unavailable (no input supplied))
+Action 1: [basic_display_recovery] Recover from BasicDisplay fallback — Microsoft Basic Display Driver is the safe-mode/setup fallback when the IHV driver is absent, broken, or disabled. Export diagnostics first, then use Device Manager or an elevated prompt manually. This panel never executes these commands. (guidance only; panel executed: false)
+Action 2: [rollback_guidance] Check Device Manager Roll Back Driver — Rollback is available only when Windows designated a backup after a successful install and a functioning device; an older package in the Driver Store is not sufficient. (guidance only; panel executed: false)
+Action 3: [disable_device] Disable the NVIDIA device (manual, elevated) — Run manually only if you intend to stop the device; this is guidance, not an action taken by the panel. (guidance only; panel executed: false); copyable command (not executed): pnputil /disable-device <device-instance-id>
+Action 4: [delete_driver_package] Delete the driver package (manual, elevated) — Device uninstall alone leaves the package in the Driver Store; deleting the package explicitly is the documented way to prevent PnP from reinstalling it. Verify the oem-number first. (guidance only; panel executed: false); copyable command (not executed): pnputil /delete-driver <oem-number>.inf /uninstall
+Action 5: [scan_devices] Scan for hardware changes (manual, elevated) — Use this after removing the package to let Windows enumerate the device again. (guidance only; panel executed: false); copyable command (not executed): pnputil /scan-devices
+Action 6: [reinstall_driver_package] Reinstall the signed driver package (manual, elevated) — Install from the package directory with a properly signed INF. Keep test-signing/signing changes in a disposable VM, never a host workaround. (guidance only; panel executed: false); copyable command (not executed): pnputil /add-driver <package>.inf /install
+Action 7: [enable_or_restart_device] Enable or restart the device (manual, elevated) — After installation, enable the device or restart it if it was disabled. (guidance only; panel executed: false); copyable command (not executed): pnputil /enable-device <device-instance-id>
+Action 8: [collect_start_failure_evidence] Collect diagnostics before retrying — Export the diagnostics bundle and optional klog excerpt so the start failure has evidence. Do not retry blindly or bypass signing. (guidance only; panel executed: false)
+Action 9: [reinstall_after_rollback] Roll back or reinstall the signed package — Use Device Manager Roll Back Driver when Windows designated a backup, otherwise uninstall and reinstall the signed package as a manual step. (guidance only; panel executed: false); copyable command (not executed): pnputil /add-driver <package>.inf /install
+Action 10: [export_diagnostics] Export the redacted diagnostics bundle — Collect driver health, device problem code, and source labels before and after manual recovery. The bundle is never uploaded automatically. (guidance only; panel executed: false)
+Guidance only: mutating actions taken = false; KMD debug allowed in safe mode = false. No command is executed by the panel.
+=== unsigned ===
+Source: mock fixture backend (deterministic test/demo values; NOT live KMD or OS data)
+Driver health state: driver_load_blocked [mock]
+Problem code: 52 (CM_PROB_UNSIGNED_DRIVER) [mock]
+Problem class: load_blocked [mock]
+Display attribution: basic_display_reported — display_provider_reports_basic_display [unverified; identity_mapping=unverified]
+Evidence: provider: nvdriver_wddm (mock) [mock]
+Evidence: driver version: 0.1.0 [mock]
+Evidence: driver date: 2026-01-01 [mock]
+Evidence: problem code: 52 (CM_PROB_UNSIGNED_DRIVER) [mock]
+Evidence: service state: stopped [mock]
+Evidence: safe boot: normal [mock]
+Evidence: adapter/backend: adapter_present=no backend_present=no [mock]
+Evidence: display provider: microsoft_basic_display [mock]
+Evidence: identity mapping: not available (unavailable (no input supplied))
+Action 1: [basic_display_recovery] Recover from BasicDisplay fallback — Microsoft Basic Display Driver is the safe-mode/setup fallback when the IHV driver is absent, broken, or disabled. Export diagnostics first, then use Device Manager or an elevated prompt manually. This panel never executes these commands. (guidance only; panel executed: false)
+Action 2: [rollback_guidance] Check Device Manager Roll Back Driver — Rollback is available only when Windows designated a backup after a successful install and a functioning device; an older package in the Driver Store is not sufficient. (guidance only; panel executed: false)
+Action 3: [disable_device] Disable the NVIDIA device (manual, elevated) — Run manually only if you intend to stop the device; this is guidance, not an action taken by the panel. (guidance only; panel executed: false); copyable command (not executed): pnputil /disable-device <device-instance-id>
+Action 4: [delete_driver_package] Delete the driver package (manual, elevated) — Device uninstall alone leaves the package in the Driver Store; deleting the package explicitly is the documented way to prevent PnP from reinstalling it. Verify the oem-number first. (guidance only; panel executed: false); copyable command (not executed): pnputil /delete-driver <oem-number>.inf /uninstall
+Action 5: [scan_devices] Scan for hardware changes (manual, elevated) — Use this after removing the package to let Windows enumerate the device again. (guidance only; panel executed: false); copyable command (not executed): pnputil /scan-devices
+Action 6: [reinstall_driver_package] Reinstall the signed driver package (manual, elevated) — Install from the package directory with a properly signed INF. Keep test-signing/signing changes in a disposable VM, never a host workaround. (guidance only; panel executed: false); copyable command (not executed): pnputil /add-driver <package>.inf /install
+Action 7: [enable_or_restart_device] Enable or restart the device (manual, elevated) — After installation, enable the device or restart it if it was disabled. (guidance only; panel executed: false); copyable command (not executed): pnputil /enable-device <device-instance-id>
+Action 8: [signed_package_required] Use a properly signed driver package — A blocked or unsigned driver cannot be bypassed from this panel. Do not modify bcdedit, Secure Boot, or test-signing on a host; use a disposable VM with test-signing only for development. (guidance only; panel executed: false)
+Action 9: [reinstall_signed_package] Reinstall the signed package manually — Replace the package with a correctly signed build and reinstall it from an elevated prompt. (guidance only; panel executed: false); copyable command (not executed): pnputil /add-driver <package>.inf /install
+Action 10: [export_diagnostics] Export the redacted diagnostics bundle — Collect driver health, device problem code, and source labels before and after manual recovery. The bundle is never uploaded automatically. (guidance only; panel executed: false)
+Guidance only: mutating actions taken = false; KMD debug allowed in safe mode = false. No command is executed by the panel.
+=== restart-required ===
+Source: mock fixture backend (deterministic test/demo values; NOT live KMD or OS data)
+Driver health state: reboot_required [mock]
+Problem code: 14 (CM_PROB_NEED_RESTART) [mock]
+Problem class: reboot_required [mock]
+Display attribution: basic_display_reported — display_provider_reports_basic_display [unverified; identity_mapping=unverified]
+Evidence: provider: nvdriver_wddm (mock) [mock]
+Evidence: driver version: 0.1.0 [mock]
+Evidence: driver date: 2026-01-01 [mock]
+Evidence: problem code: 14 (CM_PROB_NEED_RESTART) [mock]
+Evidence: service state: running [mock]
+Evidence: safe boot: normal [mock]
+Evidence: adapter/backend: adapter_present=yes backend_present=yes [mock]
+Evidence: display provider: microsoft_basic_display [mock]
+Evidence: identity mapping: not available (unavailable (no input supplied))
+Action 1: [basic_display_recovery] Recover from BasicDisplay fallback — Microsoft Basic Display Driver is the safe-mode/setup fallback when the IHV driver is absent, broken, or disabled. Export diagnostics first, then use Device Manager or an elevated prompt manually. This panel never executes these commands. (guidance only; panel executed: false)
+Action 2: [rollback_guidance] Check Device Manager Roll Back Driver — Rollback is available only when Windows designated a backup after a successful install and a functioning device; an older package in the Driver Store is not sufficient. (guidance only; panel executed: false)
+Action 3: [disable_device] Disable the NVIDIA device (manual, elevated) — Run manually only if you intend to stop the device; this is guidance, not an action taken by the panel. (guidance only; panel executed: false); copyable command (not executed): pnputil /disable-device <device-instance-id>
+Action 4: [delete_driver_package] Delete the driver package (manual, elevated) — Device uninstall alone leaves the package in the Driver Store; deleting the package explicitly is the documented way to prevent PnP from reinstalling it. Verify the oem-number first. (guidance only; panel executed: false); copyable command (not executed): pnputil /delete-driver <oem-number>.inf /uninstall
+Action 5: [scan_devices] Scan for hardware changes (manual, elevated) — Use this after removing the package to let Windows enumerate the device again. (guidance only; panel executed: false); copyable command (not executed): pnputil /scan-devices
+Action 6: [reinstall_driver_package] Reinstall the signed driver package (manual, elevated) — Install from the package directory with a properly signed INF. Keep test-signing/signing changes in a disposable VM, never a host workaround. (guidance only; panel executed: false); copyable command (not executed): pnputil /add-driver <package>.inf /install
+Action 7: [enable_or_restart_device] Enable or restart the device (manual, elevated) — After installation, enable the device or restart it if it was disabled. (guidance only; panel executed: false); copyable command (not executed): pnputil /enable-device <device-instance-id>
+Action 8: [restart_windows_manually] Restart Windows manually — CM_PROB_NEED_RESTART requires a manual restart; save work and restart when ready. This panel never reboots the host. (guidance only; panel executed: false)
+Action 9: [export_diagnostics] Export the redacted diagnostics bundle — Collect driver health, device problem code, and source labels before and after manual recovery. The bundle is never uploaded automatically. (guidance only; panel executed: false)
+Guidance only: mutating actions taken = false; KMD debug allowed in safe mode = false. No command is executed by the panel.
+=== absent ===
+Source: mock fixture backend (deterministic test/demo values; NOT live KMD or OS data)
+Driver health state: driver_not_installed [mock]
+Problem code: 0 (CM_PROB_NONE) [mock]
+Problem class: none [mock]
+Display attribution: UNKNOWN — display_provider_unavailable [unverified; identity_mapping=unverified]
+Evidence: provider: not available (unavailable (no input supplied))
+Evidence: driver version: not available (unavailable (no input supplied))
+Evidence: driver date: not available (unavailable (no input supplied))
+Evidence: problem code: 0 (CM_PROB_NONE) [mock]
+Evidence: service state: absent [mock]
+Evidence: safe boot: normal [mock]
+Evidence: adapter/backend: adapter_present=no backend_present=no [mock]
+Evidence: display provider: not available (unavailable (no input supplied))
+Evidence: identity mapping: not available (unavailable (no input supplied))
+Action 1: [driver_not_installed] Install the driver package manually — No driver provider/service is reported. Install a properly signed package from an elevated prompt if the hardware is present. (guidance only; panel executed: false); copyable command (not executed): pnputil /add-driver <package>.inf /install
+Action 2: [export_diagnostics] Export the redacted diagnostics bundle — Collect driver health, device problem code, and source labels before and after manual recovery. The bundle is never uploaded automatically. (guidance only; panel executed: false)
+Guidance only: mutating actions taken = false; KMD debug allowed in safe mode = false. No command is executed by the panel.
+=== backend-unavailable ===
+Source: mock fixture backend (deterministic test/demo values; NOT live KMD or OS data)
+Driver health state: adapter_backend_unavailable [mock]
+Problem code: 0 (CM_PROB_NONE) [mock]
+Problem class: none [mock]
+Display attribution: UNKNOWN — ccd_luid_to_nvadmin_mapping_unverified [unverified; identity_mapping=unverified]
+Evidence: provider: nvdriver_wddm (mock) [mock]
+Evidence: driver version: 0.1.0 [mock]
+Evidence: driver date: 2026-01-01 [mock]
+Evidence: problem code: 0 (CM_PROB_NONE) [mock]
+Evidence: service state: running [mock]
+Evidence: safe boot: normal [mock]
+Evidence: adapter/backend: adapter_present=no backend_present=no [mock]
+Evidence: display provider: our_driver [mock]
+Evidence: identity mapping: not available (unavailable (no input supplied))
+Action 1: [backend_unavailable] Read-only backend/adapter is unavailable — The driver record may look installed, but the read-only admin device or adapter enumeration is unavailable. This is not proof that display scanout is dark; inspect Device Manager and re-run diagnostics. (guidance only; panel executed: false)
+Guidance only: mutating actions taken = false; KMD debug allowed in safe mode = false. No command is executed by the panel.
+=== unknown-problem ===
+Source: mock fixture backend (deterministic test/demo values; NOT live KMD or OS data)
+Driver health state: device_problem [mock]
+Problem code: 65535 (UNKNOWN) [mock]
+Problem class: unknown [mock]
+Display attribution: basic_display_reported — display_provider_reports_basic_display [unverified; identity_mapping=unverified]
+Evidence: provider: nvdriver_wddm (mock) [mock]
+Evidence: driver version: 0.1.0 [mock]
+Evidence: driver date: 2026-01-01 [mock]
+Evidence: problem code: 65535 (UNKNOWN) [mock]
+Evidence: service state: stopped [mock]
+Evidence: safe boot: normal [mock]
+Evidence: adapter/backend: adapter_present=no backend_present=no [mock]
+Evidence: display provider: microsoft_basic_display [mock]
+Evidence: identity mapping: not available (unavailable (no input supplied))
+Action 1: [basic_display_recovery] Recover from BasicDisplay fallback — Microsoft Basic Display Driver is the safe-mode/setup fallback when the IHV driver is absent, broken, or disabled. Export diagnostics first, then use Device Manager or an elevated prompt manually. This panel never executes these commands. (guidance only; panel executed: false)
+Action 2: [rollback_guidance] Check Device Manager Roll Back Driver — Rollback is available only when Windows designated a backup after a successful install and a functioning device; an older package in the Driver Store is not sufficient. (guidance only; panel executed: false)
+Action 3: [disable_device] Disable the NVIDIA device (manual, elevated) — Run manually only if you intend to stop the device; this is guidance, not an action taken by the panel. (guidance only; panel executed: false); copyable command (not executed): pnputil /disable-device <device-instance-id>
+Action 4: [delete_driver_package] Delete the driver package (manual, elevated) — Device uninstall alone leaves the package in the Driver Store; deleting the package explicitly is the documented way to prevent PnP from reinstalling it. Verify the oem-number first. (guidance only; panel executed: false); copyable command (not executed): pnputil /delete-driver <oem-number>.inf /uninstall
+Action 5: [scan_devices] Scan for hardware changes (manual, elevated) — Use this after removing the package to let Windows enumerate the device again. (guidance only; panel executed: false); copyable command (not executed): pnputil /scan-devices
+Action 6: [reinstall_driver_package] Reinstall the signed driver package (manual, elevated) — Install from the package directory with a properly signed INF. Keep test-signing/signing changes in a disposable VM, never a host workaround. (guidance only; panel executed: false); copyable command (not executed): pnputil /add-driver <package>.inf /install
+Action 7: [enable_or_restart_device] Enable or restart the device (manual, elevated) — After installation, enable the device or restart it if it was disabled. (guidance only; panel executed: false); copyable command (not executed): pnputil /enable-device <device-instance-id>
+Action 8: [unknown_problem_code] Unknown problem code: do not guess — The numeric code is preserved but has no verified public CM_PROB name in this model. Inspect Device Manager and the SetupAPI problem status; collect diagnostics before changing anything. (guidance only; panel executed: false)
+Action 9: [export_diagnostics] Export the redacted diagnostics bundle — Collect driver health, device problem code, and source labels before and after manual recovery. The bundle is never uploaded automatically. (guidance only; panel executed: false)
+Guidance only: mutating actions taken = false; KMD debug allowed in safe mode = false. No command is executed by the panel.
