@@ -1938,6 +1938,31 @@ pub fn fill_driver_caps_baseline(out: &mut [u8]) -> Result<(), NvStatus> {
     Ok(())
 }
 
+/// Populates the display-only (`KMDDOD`) `DXGK_DRIVERCAPS` baseline:
+/// `WDDMVersion = v1` (`0x1000`), MSBDD-style fields, and every other byte
+/// zero. No OPM/HDCP/content-protection-adjacent field is claimed (rules
+/// C1/C2: public `DXGK_DRIVERCAPS` has none). Shared with `kernel-wddm` so
+/// the host caps-zero pin exercises the same buffer writer.
+pub fn fill_kmdod_driver_caps(out: &mut [u8]) -> Result<(), NvStatus> {
+    if out.len() < 0x154 {
+        return Err(NvStatus::INVALID_ARGUMENT);
+    }
+    out.fill(0);
+    // +0x000: HighestAcceptableAddress (same MSBDD baseline as WDK sample)
+    out[0x000..0x008].copy_from_slice(&u64::MAX.to_le_bytes());
+    // +0x008: MaxAllocationListSlotId
+    out[0x008..0x00c].copy_from_slice(&16u32.to_le_bytes());
+    // +0x018: MaxPointerWidth / +0x01c: MaxPointerHeight / +0x020: PointerCaps (Monochrome | Color)
+    out[0x018..0x01c].copy_from_slice(&64u32.to_le_bytes());
+    out[0x01c..0x020].copy_from_slice(&64u32.to_le_bytes());
+    out[0x020..0x024].copy_from_slice(&3u32.to_le_bytes());
+    // +0x04c: GpuEngineTopology.NbAsymetricProcessingNodes
+    out[0x04c..0x050].copy_from_slice(&1u32.to_le_bytes());
+    // +0x150: WDDMVersion = DXGKDDI_WDDMv1
+    out[0x150..0x154].copy_from_slice(&0x1000u32.to_le_bytes());
+    Ok(())
+}
+
 /// Populates exact x64 WDK `DXGK_QUERYSEGMENTOUT4` (`DXGKQAITYPE_QUERYSEGMENT4 = 11`, `0x28` B)
 /// header (`NbSegment = 1`: segment 1 = local VRAM; `PagingBufferSegmentId = 0` = implicit system memory,
 /// `PagingBufferSize = 64 KiB`). WDDM 2.0 `VirtualAddressingSupported` uses implicit system memory
@@ -3579,6 +3604,55 @@ mod tests {
     // Claims the specs flag as over-claims are NOT fixed here; they are
     // pinned below as ignored known-divergence tests with the exact
     // expected-honest values. No behaviour change in this commit. [A]/[V]
+
+    /// Content-protection spec C2 / Step 1 (KMDDOD half): the display-only
+    /// caps writer zero-fills the buffer and sets only the enumerated
+    /// MSBDD/WDDM-v1 fields. Every other byte (including any
+    /// protection-adjacent region) must remain zero; a future claim lands
+    /// outside the written ranges and turns this test red on purpose.
+    #[test]
+    fn kmdod_driver_caps_zero_region_pin_c2_step1() {
+        let mut caps = [0xffu8; 0x250];
+        fill_kmdod_driver_caps(&mut caps).unwrap();
+        let u32_at = |off: usize| u32::from_le_bytes(caps[off..off + 4].try_into().unwrap());
+        assert_eq!(
+            u64::from_le_bytes(caps[0x000..0x008].try_into().unwrap()),
+            u64::MAX
+        );
+        assert_eq!(u32_at(0x008), 16); // MaxAllocationListSlotId
+        assert_eq!(u32_at(0x018), 64); // MaxPointerWidth
+        assert_eq!(u32_at(0x01c), 64); // MaxPointerHeight
+        assert_eq!(u32_at(0x020), 3); // PointerCaps Monochrome | Color
+        assert_eq!(u32_at(0x04c), 1); // NbAsymetricProcessingNodes
+        assert_eq!(u32_at(0x150), 0x1000); // WDDMVersion = v1
+        const WRITTEN: [(usize, usize); 5] = [
+            (0x000, 0x008),
+            (0x008, 0x00c),
+            (0x018, 0x024),
+            (0x04c, 0x050),
+            (0x150, 0x154),
+        ];
+        for (i, &b) in caps.iter().enumerate() {
+            if !WRITTEN.iter().any(|&(lo, hi)| i >= lo && i < hi) {
+                assert_eq!(b, 0, "KMDDOD caps byte {i:#x} must stay zero (C2)");
+            }
+        }
+        // Minimum accepted length (0x154) is zero-filled and versioned.
+        let mut exact = [0xffu8; 0x154];
+        fill_kmdod_driver_caps(&mut exact).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(exact[0x150..0x154].try_into().unwrap()),
+            0x1000
+        );
+        assert!(exact[0x024..0x150].iter().all(|&b| b == 0));
+        // Short buffers fail closed and are not partially written.
+        let mut short = [0xffu8; 0x153];
+        assert_eq!(
+            fill_kmdod_driver_caps(&mut short),
+            Err(NvStatus::INVALID_ARGUMENT)
+        );
+        assert!(short.iter().all(|&b| b == 0xff));
+    }
 
     #[test]
     fn r1_driver_caps_baseline_current_claims_pinned() {
