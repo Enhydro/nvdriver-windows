@@ -2278,6 +2278,9 @@ fn fuzz_hdmi_audio_infoframes_eld_and_eddc() {
             assert_eq!(len, out.len);
             assert!((4..=96).contains(&len));
             assert_eq!(out.bytes[1] as usize, len);
+            // Content-protection E1 clamp: HDCP bit is never set on the wire,
+            // even for raw inputs carrying support_hdcp = true.
+            assert_eq!(out.bytes[3] & 0x08, 0, "ELD support_hdcp bit always 0");
             let summary = decode_eld_summary(&out.bytes[..len]).expect("own ELD decodes");
             assert_eq!(usize::from(summary.sad_count), sad_count);
             assert_eq!(

@@ -205,6 +205,183 @@ fn eld_kmd_constructor_forces_support_hdcp_false_bit3_clear() {
 }
 
 #[test]
+fn wi11_eld_hdcp_forced_off_even_from_raw_inputs_and_sad_honesty() {
+    // [A]/[V] WI-11 / CONTENT_PROTECTION_SPEC E1: even a raw literal with
+    // support_hdcp:true never sets header byte 3 bit 3 (clamp at encode).
+    let sads = [ShortAudioDesc {
+        format_code: 1,
+        max_channels: 2,
+        freq_bitmap: 0x07,
+        detail: 0x01,
+    }];
+    let mut eld = EldBuffer {
+        bytes: [0xAA; ELD_BUFFER_SIZE],
+        len: 0,
+    };
+    let raw_true = EldInputs {
+        cea_edid_ver: 3,
+        connector: EldConnector::Hdmi,
+        support_hdcp: true,
+        support_ai: false,
+        speaker_bitmap24: 0x0000_0f,
+        sad_count: 1,
+    };
+    assert_eq!(encode_eld(&raw_true, &sads, b"X", &mut eld), Ok(28));
+    assert_eq!(
+        eld.bytes[3] & 0x08,
+        0,
+        "raw support_hdcp:true must be clamped"
+    );
+    assert!(eld.bytes.len() >= 28);
+
+    // SAD honesty (E2): no declared CTA audio block -> empty SAD list; the
+    // encoder never invents descriptors. parse_sads over empty payload = 0.
+    let mut parsed = [ShortAudioDesc {
+        format_code: 0,
+        max_channels: 0,
+        freq_bitmap: 0,
+        detail: 0,
+    }; ELD_MAX_SADS];
+    assert_eq!(parse_sads(&[], &mut parsed), 0);
+    let no_sads = EldInputs::for_kmd(3, EldConnector::DisplayPort, false, 0, 0);
+    assert_eq!(encode_eld(&no_sads, &[], b"", &mut eld), Ok(28));
+    let sum = decode_eld_summary(&eld.bytes[..28]).unwrap();
+    assert_eq!(sum.sad_count, 0);
+    assert_eq!(eld.bytes[4], 0, "ELD SAD count byte must be zero");
+
+    // Declared count > provided SAD slice and > ELD_MAX_SADS fail closed.
+    let one_sad = EldInputs::for_kmd(3, EldConnector::Hdmi, false, 0, 1);
+    assert_eq!(
+        encode_eld(&one_sad, &[], b"", &mut eld),
+        Err(InfoFrameError::BadPayload)
+    );
+    let too_many = EldInputs::for_kmd(3, EldConnector::Hdmi, false, 0, ELD_MAX_SADS + 1);
+    let many = [ShortAudioDesc {
+        format_code: 1,
+        max_channels: 2,
+        freq_bitmap: 0x01,
+        detail: 0,
+    }; ELD_MAX_SADS + 1];
+    assert_eq!(
+        encode_eld(&too_many, &many, b"", &mut eld),
+        Err(InfoFrameError::BadPayload)
+    );
+}
+
+#[test]
+fn wi11_infoframe_completeness_checksum_vic_length_and_drm_sink_gate() {
+    use super::super::hdr_static_model::{ColorimetryInfo, HdrStaticInfo, SinkHdrInfo};
+    let check = |p: &InfoPacket| {
+        assert!(verify_infoframe(p), "checksum must verify");
+        assert_eq!(usize::from(p.bytes[2]) + 4, p.len, "length byte matches");
+        assert!(p.len >= 4 && p.len <= 32);
+    };
+    // AVI bounds: VIC 0 refused; pixel repeat 0..15 accepted, 16 refused.
+    assert_eq!(
+        encode_avi(&AviParams {
+            vic: 0,
+            ..avi_1080p()
+        }),
+        Err(InfoFrameError::BadVic)
+    );
+    for repeat in [0u8, 1, 15] {
+        let a = encode_avi(&AviParams {
+            pixel_repeat: repeat,
+            ..avi_1080p()
+        })
+        .unwrap();
+        check(&a);
+        assert_eq!(a.bytes[0], INFOFRAME_AVI);
+    }
+    assert_eq!(
+        encode_avi(&AviParams {
+            pixel_repeat: 16,
+            ..avi_1080p()
+        }),
+        Err(InfoFrameError::BadVic)
+    );
+    // Audio bounds: channels 1..=8, freq 0..=7, size 0..=3.
+    for channels in [1u8, 2, 8] {
+        let p = AudioParams {
+            channels,
+            coding: AudioCoding::Pcm,
+            sample_freq_code: 3,
+            sample_size_code: 1,
+            channel_allocation: 0,
+        };
+        let pkt = encode_audio(&p).unwrap();
+        check(&pkt);
+        assert_eq!(pkt.bytes[0], INFOFRAME_AUDIO);
+    }
+    let base_audio = AudioParams {
+        channels: 2,
+        coding: AudioCoding::Pcm,
+        sample_freq_code: 3,
+        sample_size_code: 1,
+        channel_allocation: 0,
+    };
+    for bad in [
+        AudioParams {
+            channels: 0,
+            ..base_audio
+        },
+        AudioParams {
+            channels: 9,
+            ..base_audio
+        },
+        AudioParams {
+            sample_freq_code: 8,
+            ..base_audio
+        },
+        AudioParams {
+            sample_size_code: 4,
+            ..base_audio
+        },
+    ] {
+        assert_eq!(encode_audio(&bad), Err(InfoFrameError::BadPayload));
+    }
+    // VSIF lengths and DRM length/checksum.
+    for vic in [0u8, 1, 4, 255] {
+        let v = encode_vsif(&VsifParams { hdmi_vic: vic }).unwrap();
+        check(&v);
+        assert_eq!(v.bytes[0], INFOFRAME_VENDOR);
+    }
+    let d = encode_drm(&drm_for_eotf(1)).unwrap();
+    check(&d);
+    assert_eq!(d.bytes[0], INFOFRAME_DRM);
+    assert!(pack_infoframe(0x82, 2, &[0u8; 28]).is_err());
+
+    // DRM InfoFrame sink gate consumes WI-3 facts: NONE fails closed with
+    // UnsupportedBySink; HDR10-static + BT.2020 admits the frame.
+    let sdr = SinkHdrInfo::NONE;
+    let sdr_support = SinkHdrSupport {
+        hdr10_static: sdr.supports_hdr10_static(),
+    };
+    assert_eq!(
+        encode_drm_for_sink(&drm_for_eotf(1), sdr_support),
+        Err(InfoFrameError::UnsupportedBySink)
+    );
+    let hdr = SinkHdrInfo {
+        hdr_static: Some(HdrStaticInfo {
+            eotf_pq: true,
+            static_metadata_type1: true,
+            ..HdrStaticInfo::NONE
+        }),
+        colorimetry: Some(ColorimetryInfo {
+            bt2020_rgb: true,
+            ..ColorimetryInfo::NONE
+        }),
+    };
+    assert!(hdr.supports_hdr10_static() && hdr.supports_bt2020());
+    let hdr_support = SinkHdrSupport {
+        hdr10_static: hdr.supports_hdr10_static(),
+    };
+    let admitted = encode_drm_for_sink(&drm_for_eotf(1), hdr_support).unwrap();
+    assert_eq!(admitted, d);
+    check(&admitted);
+}
+
+#[test]
 fn eddc_two_block_happy_path() {
     // [A] Two-block E-DDC read: segment write + 8x16B bursts per block.
     let mut r = EddcReader::new(2);

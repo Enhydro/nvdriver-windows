@@ -275,6 +275,12 @@ is never emitted — but nothing prevents a future seat from passing
 `support_hdcp: true` (the test fixture does:
 `hdmi_audio_model/tests.rs:128`). **[A]**
 
+**[A]/[V]** WI-11 Phase A status (landed with `impl15-pins` + the WI-11
+crate wiring): `EldInputs::for_kmd` hard-forces `support_hdcp = false`
+and `encode_eld` clamps header byte 3 bit 3 clear for raw inputs too;
+the fixture was flipped and the HDCP-bit-zero property is asserted in
+unit + fuzz tests. No kernel ELD emit seat exists yet (Phase B/C).
+
 **[A]** Spec rules: (E1) the KMD seat must pass `support_hdcp = false`
 unconditionally until an OPM/HDCP implementation is gated on; the ELD
 advertises sink audio capabilities (SADs, speaker allocation, name)
