@@ -4,6 +4,8 @@
 Runs the local, offline-only parity scorecard:
 
 - ``tools/check_inf_hygiene.py --json`` (INF hygiene; ``ok`` required)
+- ``tools/check_inf_lint.py --json`` (check #38; offline Windows INF
+  lint: all six rule groups pass with zero errors, fail-closed)
 - ``tools/audit_wddm_stubs.py --json`` (PCI parity enforced:
   ``in_src_not_in_inf == 0`` and ``in_inf_not_in_src == 0``)
 - ``tools/check_provenance_and_scripts.py --json`` (``"ok": true``
@@ -58,7 +60,7 @@ Runs the local, offline-only parity scorecard:
   outside-our-device PCI/bus-touch sites beyond
   ``tools/pci_bus_touch_baseline.json``; WARN-only while the
   baseline file is absent)
-- ``tools/audit_dma_allocation.py --root <root> --json`` (check #38;
+- ``tools/audit_dma_allocation.py --root <root> --json`` (check #39;
   raw-Mm DMA / ``DmaAllocation::alloc_*`` inventory sites beyond
   ``tools/dma_allocation_baseline.json``; WARN-only while the
   baseline file is absent)
@@ -120,7 +122,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PARITY_RUNNER_ENV = "NVDRIVER_OFFLINE_PARITY_RUNNER"
@@ -270,6 +272,70 @@ def _check_inf_hygiene(root: Path) -> Dict[str, object]:
     return _entry(
         name, ok, f"{passed_checks}/{total_checks} hygiene checks passed",
         proc.returncode, checks_passed=passed_checks, checks_total=total_checks,
+    )
+
+
+INF_LINT_CHECK_NAMES = frozenset({
+    "version",
+    "decoration",
+    "run_from_store",
+    "section_references",
+    "source_disks",
+    "wrong_inf_style",
+})
+
+
+def _inf_lint_checks_status(checks: object) -> Tuple[int, bool]:
+    """Return (strict-boolean passes, exact expected-key-set match)."""
+    if not isinstance(checks, dict):
+        return 0, False
+    passed = sum(
+        1 for name in INF_LINT_CHECK_NAMES if checks.get(name) is True
+    )
+    exact = set(checks) == INF_LINT_CHECK_NAMES and passed == len(INF_LINT_CHECK_NAMES)
+    return passed, exact
+
+
+def _inf_lint_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for the offline Windows INF lint (check #38).
+
+    Pass condition is fail-closed: exit 0, ``ok`` true, ``checks`` is a
+    dict with the exact six expected rule-group names all mapped to
+    literal ``True``, and ``errors`` is a list of length zero. A dropped
+    or substituted rule group, truthy non-bool value, or malformed
+    ``errors`` field fails. There is no known-error baseline, so any new
+    lint error fails the scorecard (shrink-only at zero).
+    """
+    report_dict = report if isinstance(report, dict) else {}
+    passed, checks_exact = _inf_lint_checks_status(report_dict.get("checks"))
+    errors = report_dict.get("errors")
+    errors_is_list = isinstance(errors, list)
+    error_count = len(errors) if errors_is_list else 0
+    ok = (
+        exit_code == 0
+        and isinstance(report, dict)
+        and report.get("ok") is True
+        and checks_exact
+        and errors_is_list
+        and error_count == 0
+    )
+    detail_errors = str(error_count) if errors_is_list else "<malformed>"
+    return _entry(
+        "inf_lint", ok,
+        f"{passed}/{len(INF_LINT_CHECK_NAMES)} lint checks passed, errors={detail_errors}",
+        exit_code,
+        checks_passed=passed,
+        checks_total=len(INF_LINT_CHECK_NAMES),
+        error_count=error_count if errors_is_list else None,
+        checks_exact=checks_exact,
+        errors_valid=errors_is_list,
+    )
+
+
+def _check_inf_lint(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "inf_lint",
+        "tools/check_inf_lint.py", _inf_lint_check_entry,
     )
 
 
@@ -1570,7 +1636,9 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_debug_break(repo),
         # Check #37: gate-claim docs vs HANDOFF evidence tags (new violations fail; baseline may only shrink).
         _check_gate_ledger(repo),
-        # Check #38: raw-Mm DMA / DmaAllocation inventory (new sites fail; baseline may only shrink).
+        # Check #38: offline Windows INF lint (all six rule groups pass; zero errors, fail-closed).
+        _check_inf_lint(repo),
+        # Check #39: raw-Mm DMA / DmaAllocation inventory (new sites fail; baseline may only shrink).
         _check_dma_allocation(repo),
     ]
     return build_scorecard(checks)

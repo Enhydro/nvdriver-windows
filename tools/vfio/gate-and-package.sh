@@ -92,8 +92,10 @@ run_all() {
     tar -cf - -C kernel-wddm src Cargo.toml | ssh_debugger "tar -xf - -C C:\\src\\nvdriver-windows\\kernel-wddm" \
         || { echo "ERROR: sync kernel-wddm failed"; return 1; }
 
-    echo "== sync tools/build_sys.ps1"
-    tar -cf - -C tools build_sys.ps1 | ssh_debugger "tar -xf - -C C:\\src\\nvdriver-windows\\tools" \
+    echo "== sync tools (build_sys, validate_all, package_driver, INF lint)"
+    tar -cf - -C tools build_sys.ps1 validate_all.ps1 package_driver.ps1 \
+        check_inf_lint.py inf_lint check_inf_hygiene.py stage_umd_inf.py _pe64_reader.py \
+        | ssh_debugger "tar -xf - -C C:\\src\\nvdriver-windows\\tools" \
         || { echo "ERROR: sync tools failed"; return 1; }
 
     echo "== touch synced sources (tar keeps host mtimes; cargo must see them as changed)"

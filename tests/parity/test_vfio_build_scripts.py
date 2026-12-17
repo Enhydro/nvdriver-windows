@@ -107,6 +107,8 @@ class BuildUmdAndCplScriptTests(unittest.TestCase):
             "-IncludeUmd",
             "stage_umd_inf.py",
             "check_inf_hygiene.py",
+            "check_inf_lint.py",
+            "inf_lint",
             "_pe64_reader.py",
             "nvdriver_umd64.dll",
             "warp-delegate",

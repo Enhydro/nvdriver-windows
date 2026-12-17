@@ -2,7 +2,7 @@
 """Windows-target stack-frame guard for kernel-wddm (Linux-runnable).
 
 The authoritative frame check is the Windows PE gate
-(tools/check_kernel_module.py on the linked .sys, step 6/6 of
+(tools/check_kernel_module.py on the linked .sys, step 7/7 of
 validate_all.ps1), which cannot run without pwsh/WDK. This guard
 closes the Linux-side gap: it cross-emits release assembly for
 x86_64-pc-windows-msvc (same profile as build_sys.ps1: opt-level 2,

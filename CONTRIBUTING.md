@@ -29,7 +29,7 @@ Before opening a pull request, run the one-command offline validation gate (does
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\validate_all.ps1
 ```
 
-This runs all 6 mandatory gates: `cargo fmt --check` (workspace + `kernel-wddm`), `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, pure-Rust `nvdriver_wddm.sys` build (`tools/build_sys.ps1`), PE32+ kernel hygiene audit (`tools/check_kernel_module.py`), and PE gate self-tests (see [docs/OFFLINE_TESTING.md](docs/OFFLINE_TESTING.md)).
+This runs all 7 mandatory gates: `cargo fmt --check` (workspace + `kernel-wddm`), `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, offline Windows INF lint (`tools/check_inf_lint.py`, fail-closed before the build), pure-Rust `nvdriver_wddm.sys` build (`tools/build_sys.ps1`), PE32+ kernel hygiene audit (`tools/check_kernel_module.py`), and PE gate self-tests (see [docs/OFFLINE_TESTING.md](docs/OFFLINE_TESTING.md)).
 
 ## Hardware Testing Safety & Common VM Setup Gotchas
 

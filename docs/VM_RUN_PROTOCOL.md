@@ -118,10 +118,21 @@ not guarantees — see slow-shutdown handling below.
 
 ```text
 USER STEPS for run <run-id>:
-1. On vm-debugger, confirm the package exists:
+1. On vm-debugger, confirm the exact package exists and verify its INF
+   with InfVerif (InfVerif takes .inf files only; hash-record the
+   sibling .cat from the same target\package directory):
      dir C:\src\nvdriver-windows\target\package\nvdriver_wddm.sys
-2. On vm-target (guest), install the driver:
+     Get-FileHash C:\src\nvdriver-windows\target\package\nvdriver_wddm.inf, C:\src\nvdriver-windows\target\package\nvdriver_wddm.cat -Algorithm SHA256
+     infverif.exe /v C:\src\nvdriver-windows\target\package\nvdriver_wddm.inf
+   Record the InfVerif exit code; non-zero stops the attempt.
+   (https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/infverif)
+2. On vm-target (guest), set full SetupAPI logging, then install:
+     Set-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Setup' -Name LogLevel -Type DWord -Value 0x2000ffff
      pnputil /add-driver C:\pkgtest\package\nvdriver_wddm.inf /install
+   On any non-zero exit (e.g. -536870656 / 0xE0000100), preserve and
+   collect C:\Windows\inf\setupapi.dev.log before any retry.
+   (https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-return-values,
+   https://learn.microsoft.com/en-us/windows-hardware/drivers/install/setting-setupapi-logging-levels)
 3. Restart the guest VM now (your action; agents never restart it).
 4. Wait for the guest desktop/login (typically 2-5 min; slow
    shutdowns/boot can take 9+ min — that is not a failure).

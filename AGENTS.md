@@ -190,7 +190,7 @@ We are building a **100% pure-Rust (`#![no_std]`), clean-room** Windows WDDM dri
    - Never claim physical-silicon or Windows-VM verification that was not actually run.
 
 4. **Windows kernel-driver hygiene & validation gate.**
-   - Every commit/PR must pass `powershell -NoProfile -ExecutionPolicy Bypass -File tools\validate_all.ps1` (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `tools/build_sys.ps1`, `tools/check_kernel_module.py`, and `tests/kernel-module-gate/test_pe_gate_cases.py`):
+   - Every commit/PR must pass `powershell -NoProfile -ExecutionPolicy Bypass -File tools\validate_all.ps1` (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `tools/check_inf_lint.py`, `tools/build_sys.ps1`, `tools/check_kernel_module.py`, and `tests/kernel-module-gate/test_pe_gate_cases.py`):
      - `#![no_std]` with `panic = "abort"`, PE32+ AMD64 (`0x8664`), `Subsystem = IMAGE_SUBSYSTEM_NATIVE (1)`
      - `DllCharacteristics` includes `DYNAMIC_BASE`, `HIGH_ENTROPY_VA`, `NX_COMPAT`, `FORCE_INTEGRITY`
      - Zero user-mode or CRT DLL imports (`kernel32.dll`, `msvcrt.dll`, `vcruntime*.dll`, `api-ms-win-crt*`, `ntdll.dll`)
