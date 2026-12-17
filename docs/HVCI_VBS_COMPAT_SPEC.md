@@ -158,7 +158,7 @@ equivalent, no `/CETCOMPAT` anywhere in `build.rs`, `Cargo.toml`, or
 | NX mappings for BARs | Only `PAGE_READWRITE (0x04)` / `PAGE_NOCACHE (0x200)` defined (`nt.rs:21-22`); `MmMapIoSpaceEx(..., PAGE_READWRITE\|PAGE_NOCACHE)` at `pci.rs:43`, `PAGE_READWRITE` at `dxgk.rs:5359`, `hw_exec.rs:2521`; no `PAGE_EXECUTE*` constant exists in the crate | **Met at source** |
 | No RWX section; section alignment `0x1000` | Nothing in source or `build.rs` sets section characteristics/alignment; outcome is whatever the Rust linker emits by default | **OPEN** — unbuilt here, and ungated (§3) |
 | No self-modifying / dynamic code | Imported functions are exactly `kernel-wddm/defs/ntoskrnl.def` + `hal.def` (43 + 2 names); no `MmProtectMdlSystemAddress`, `ZwMapViewOfSection`, `ZwCreateSection`, `MmMapLockedPages*`, `ZwAllocateVirtualMemory` | **Met at source**; gate can prove the negative (§5 R3) |
-| Contiguous DMA buffers NX | `MmAllocateContiguousMemorySpecifyCache` (`dma.rs:63`) with cache types `MM_CACHED/MM_NON_CACHED/MM_WRITE_COMBINED` (`nt.rs:25-27`); this DDI is on Learn's HVCI-impacted list; no exec protection is ever requested | **OPEN** — confirm the returned pages are NX under HVCI; buffers are data-only by construction (zero-fill loops `dma.rs:69-82`) |
+| Contiguous DMA buffers NX | `MmAllocateContiguousNodeMemory` (`dma.rs:63`) with explicit non-executable `PAGE_READWRITE` (+ optional `PAGE_NOCACHE`/`PAGE_WRITECOMBINE`) and `MM_ANY_NODE_OK`; freed symmetrically with `MmFreeContiguousMemory`. Learn's *MmAllocateContiguousNodeMemory* page states `PAGE_READWRITE` allocates NX memory and that the old `MmAllocateContiguousMemorySpecifyCache*` family is always executable (C30030 bans it). Source pinned by PE-gate tests | **Resolved offline `[A]`/`[V]`** — docs + source pins; buffers are data-only by construction (zero-fill loops `dma.rs:69-82`); Driver Verifier/HLK/VM still needed (`[VM]`/`[H]`) |
 | Signature + `FORCE_INTEGRITY` | `/INTEGRITYCHECK` (`build.rs:114`); gate requires the bit (`check_kernel_module.py:116`) | **Met at link level**; actual signing is an operational path (§1.3), never a build flag |
 | DMA remapping opt-in | No `RemappingSupported` / `DmaRemappingCompatible` in `packaging/inf/` (grep-clean); no DMA-adapter import; physical addresses come from `MmGetPhysicalAddress` (`dma.rs:84`) and are programmed into GPU engines directly | **Not opted in** — matters only for externally exposed ports (§1.4) |
 | CFG | Indirect-call surface is large (DDI/callback tables, e.g. `dxgk.rs:152-905`); no `/guard:cf`, no `/GUARD:CF`; `DLL_CHAR_GUARD_CF` constant exists (`_pe64_reader.py:22`) and is used nowhere | **Absent** |
@@ -250,23 +250,31 @@ Each step is a synthetic-image test in
   `_pe64_reader.parse_pe64` to expose optional-header
   `SectionAlignment`/`FileAlignment` (PE32+ offsets 32/36 — reader
   currently jumps from `image_base` at +24 to subsystem at +68,
-  lines 85–88) and assert: `SectionAlignment ≥ 0x1000` and a power
-  of two, every section `virtual_address % SectionAlignment == 0`,
-  every section `virtual_address % 0x1000 == 0`. Tests: misaligned
-  section rejected; aligned accepted.
+  lines 85–88) and assert: `SectionAlignment ≥ 0x1000`, every
+  section `virtual_address % SectionAlignment == 0`, every section
+  `virtual_address % 0x1000 == 0`. **Repo policy (stricter than
+  Learn's page-multiple statement):** `SectionAlignment` must also
+  be a power of two; this is labelled as repo policy in code.
+  Tests: misaligned section rejected; aligned accepted.
 - **R3 — Import function deny-/allow-list.** Fail on any imported
   function in the HVCI-impacted legacy set that this driver has no
   business importing: `ExAllocatePool`, `ExAllocatePoolWithTag`,
   `ExAllocatePoolWithQuota*`, `ExInitializeNPagedLookasideList`,
-  `ExInitializeLookasideListEx`, `MmMapLockedPages`,
-  `MmMapLockedPagesSpecifyCache`, `MmProtectMdlSystemAddress`,
-  `ZwAllocateVirtualMemory`, `ZwCreateSection`, `ZwMapViewOfSection`,
-  `NtCreateSection`, `NtMapViewOfSection` (names per §1.1).
-  `MmAllocateContiguousMemorySpecifyCache` and `MmMapIoSpaceEx`
-  stay allowed (used today) but listed as *reviewed exceptions* in
-  the test, so adding a new impacted DDI forces a conscious edit.
-  Test: `ntoskrnl.exe!MmProtectMdlSystemAddress` rejected even
-  though the DLL is allowed.
+  `ExInitializeLookasideListEx`, `MmMapIoSpace`,
+  `MmAllocateContiguousMemory`, `MmAllocateContiguousMemorySpecifyCache`,
+  `MmAllocateContiguousMemorySpecifyCacheNode`,
+  `MmMapLockedPages`, `MmMapLockedPagesSpecifyCache`,
+  `MmProtectMdlSystemAddress`, `ZwAllocateVirtualMemory`,
+  `ZwCreateSection`, `ZwMapViewOfSection`, `NtCreateSection`,
+  `NtMapViewOfSection` (names per §1.1; C30029 bans `MmMapIoSpace`).
+  The legacy `MmAllocateContiguousMemory*` / SpecifyCache family is
+  denied (always executable per Learn's NodeMemory page and C30030).
+  `MmMapIoSpaceEx` and `MmAllocateContiguousNodeMemory` are the
+  reviewed NX-correct exceptions (Learn C30029/C30030 prescribe them;
+  call sites pin non-executable protections); the audit JSON reports
+  every used exception under `reviewed_hvci_import_exceptions`. Test:
+  `ntoskrnl.exe!MmProtectMdlSystemAddress` rejected even though the
+  DLL is allowed.
 - **R4 — Report (initially not require) `GUARD_CF` and load-config
   CFG/CET state.** Parsing the load-config directory is the
   prerequisite for any CFG/CET gate; until Q1/Q2 (§6) are answered,
@@ -314,10 +322,18 @@ Each step is a synthetic-image test in
   current Rust link actually emit? Unanswerable offline by task
   constraint (no builds); R1/R2 make the question self-checking the
   moment a built `.sys` exists.
-- **Q6 (contiguous-memory NX).** Confirm `MmAllocateContiguousMemory-
-  SpecifyCache` returns NX pages under HVCI on supported Windows
-  versions, or whether Learn's "impacted" note implies a different
-  required form for DMA buffers that must never execute.
+- **Q6 (contiguous-memory NX) — RESOLVED offline `[A]`.** Learn's
+  *MmAllocateContiguousNodeMemory function (wdm.h)* page states the
+  older `MmAllocateContiguousMemory`, `MmAllocateContiguousMemory-
+  SpecifyCache`, and `MmAllocateContiguousMemorySpecifyCacheNode`
+  routines are always executable, while `MmAllocateContiguousNodeMemory`
+  allocates NX memory when `Protect` is `PAGE_READWRITE` (optionally
+  `| PAGE_NOCACHE` or `| PAGE_WRITECOMBINE`). Code Analysis C30030
+  names `MmAllocateContiguousMemorySpecifyCache` banned with
+  replacement `MmAllocateContiguousNodeMemory`. `dma.rs` now uses the
+  NodeMemory allocator and frees with `MmFreeContiguousMemory` per
+  its page; source pins cover defs/nt/dma. Runtime Driver Verifier /
+  HLK / VM confirmation remains `[VM]`/`[H]` work.
 
 ## 7. Microsoft Learn references
 
@@ -334,6 +350,20 @@ Every URL below was fetched or returned by Learn search on
   <https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/pool_flags>
 - `ExAllocatePool2` (IRQL/`POOL_FLAG_NON_PAGED` at `DISPATCH_LEVEL`):
   <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-exallocatepool2>
+- `MmAllocateContiguousNodeMemory` (NX via `PAGE_READWRITE`; old
+  SpecifyCache family always executable; `MM_ANY_NODE_OK`; free with
+  `MmFreeContiguousMemory`; Windows 8+, IRQL <= DISPATCH_LEVEL):
+  <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-mmallocatecontiguousnodememory>
+- `MmAllocateContiguousMemorySpecifyCache` (legacy, no Protect arg):
+  <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-mmallocatecontiguousmemoryspecifycache>
+- `MmAllocateContiguousMemorySpecifyCacheNode` (legacy, no Protect arg):
+  <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-mmallocatecontiguousmemoryspecifycachenode>
+- `MmFreeContiguousMemory` (releases NodeMemory/SpecifyCache family):
+  <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-mmfreecontiguousmemory>
+- Code Analysis C30030 (executable-memory warning; bans
+  `MmAllocateContiguousMemorySpecifyCache`, prescribes
+  `MmAllocateContiguousNodeMemory` with non-executable Protect):
+  <https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/30030-parameter-indicates-executable-memory>
 - Kernel DMA Protection (IOMMU blocking of externally exposed
   peripherals without remapping-compatible drivers):
   <https://learn.microsoft.com/en-us/windows/security/hardware-security/kernel-dma-protection-for-thunderbolt>

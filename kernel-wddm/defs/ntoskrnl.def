@@ -23,10 +23,9 @@ EXPORTS
     KeReleaseSpinLock
     KeReleaseSpinLockFromDpcLevel
     KeWaitForSingleObject
-    MmAllocateContiguousMemorySpecifyCache
+    MmAllocateContiguousNodeMemory
     MmCopyVirtualMemory
     MmFreeContiguousMemory
-    MmFreeContiguousMemorySpecifyCache
     MmGetPhysicalAddress
     MmMapIoSpaceEx
     MmUnmapIoSpace

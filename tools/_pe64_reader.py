@@ -22,9 +22,11 @@ DLL_CHAR_NX_COMPAT = 0x0100
 DLL_CHAR_GUARD_CF = 0x4000
 
 # Section characteristics (Microsoft PE/COFF format).
+IMAGE_SCN_CNT_CODE = 0x00000020
 IMAGE_SCN_MEM_EXECUTE = 0x20000000
 IMAGE_SCN_MEM_READ = 0x40000000
 IMAGE_SCN_MEM_WRITE = 0x80000000
+PE_PAGE_SIZE = 0x1000
 
 # Optional-header data directory index for IMAGE_LOAD_CONFIG_DIRECTORY64
 # and the GuardFlags bits describing a CFG-instrumented image with a
@@ -198,10 +200,10 @@ def parse_pe64(path: Path) -> Pe64Image:
         dll_characteristics=dll_characteristics,
         entry_rva=entry_rva,
         image_base=image_base,
-        sections=sections,
-        imports=imports,
         section_alignment=section_alignment,
         file_alignment=file_alignment,
+        sections=sections,
+        imports=imports,
         load_config_rva=load_config_rva,
         load_config_size=load_config_size,
         load_config_guard_flags=guard_flags,

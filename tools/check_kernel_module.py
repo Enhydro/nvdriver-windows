@@ -10,6 +10,9 @@ Mirrors `nvdriver/tools/check_kernel_module.py` for Windows WDDM `.sys` images:
   `0x1000`-multiple section virtual addresses
 - HVCI import-function denylist for legacy non-NX pool / mapping DDIs (§5 R3)
 - CFG/CET reporting (§5 R4; CFG half-marked image rejected, CET never gated)
+- HVCI legacy contiguous/MmMapIoSpace denials (Microsoft Learn Code
+  Analysis C30029/C30030; only `MmAllocateContiguousNodeMemory` and
+  `MmMapIoSpaceEx` are reviewed NX exceptions)
 - Disassembly audit (`llvm-objdump`):
   - Zero unintended SIMD / x87 instructions in kernel code
   - Per-function stack frame allocations <= 1,024 bytes
@@ -66,6 +69,10 @@ FORBIDDEN_IMPORT_FUNCTIONS = frozenset(
         "ExInitializeLookasideListEx",
         "MmMapLockedPages",
         "MmMapLockedPagesSpecifyCache",
+        "MmAllocateContiguousMemory",
+        "MmAllocateContiguousMemorySpecifyCache",
+        "MmAllocateContiguousMemorySpecifyCacheNode",
+        "MmMapIoSpace",
         "MmProtectMdlSystemAddress",
         "ZwAllocateVirtualMemory",
         "ZwCreateSection",
@@ -81,6 +88,58 @@ FORBIDDEN_IMPORT_FUNCTION_PREFIXES = ("ExAllocatePoolWithQuota",)
 # current unmarked state honestly; claiming stack-protection coverage requires
 # the mark plus a no-violation code audit.
 CET_COMPAT_UNMARKED = "not-marked"
+
+
+# Microsoft Learn *Implement memory integrity compatible code* (§ driver contract),
+# *MmAllocateContiguousNodeMemory function (wdm.h)*, and Code Analysis C30029/C30030:
+# HVCI-impacted legacy pool, mapping, and section APIs this driver must not import.
+# `MmMapIoSpace` is the C30029-banned spelling (use `MmMapIoSpaceEx`); all three
+# legacy HVCI-impacted contiguous variants (MmAllocateContiguousMemory,
+# MmAllocateContiguousMemorySpecifyCache, MmAllocateContiguousMemorySpecifyCacheNode)
+# are always executable per the NodeMemory page and C30030, so only
+# `MmAllocateContiguousNodeMemory` is an allowed replacement (with explicit
+# non-executable Protect at pinned source call sites).
+FORBIDDEN_HVCI_IMPORTS = {
+    "exallocatepool",
+    "exallocatepoolwithtag",
+    "exallocatepoolwithquota",
+    "exallocatepoolwithquotatag",
+    "exallocatepoolwithtagpriority",
+    "exinitializenpagedlookasidelist",
+    "exinitializelookasidelistex",
+    "mmallocatecontiguousmemory",
+    "mmallocatecontiguousmemoryspecifycache",
+    "mmallocatecontiguousmemoryspecifycachenode",
+    "mmmaplockedpages",
+    "mmmaplockedpagesspecifycache",
+    "mmprotectmdlsystemaddress",
+    "mmmapiospace",
+    "zwallocatevirtualmemory",
+    "zwcreatesection",
+    "zwmapviewofsection",
+    "ntcreatesection",
+    "ntmapviewofsection",
+}
+FORBIDDEN_HVCI_IMPORT_PREFIXES = (
+    "exallocatepoolwithquota",
+    "mmmaplockedpages",
+)
+# Reviewed NX-correct exceptions justified by Learn pages:
+# - MmMapIoSpaceEx: C30029's prescribed replacement for MmMapIoSpace; every
+#   kernel-wddm call site passes non-executable PAGE_READWRITE (+PAGE_NOCACHE).
+# - MmAllocateContiguousNodeMemory: C30030/MmAllocateContiguousNodeMemory's
+#   prescribed NX replacement (explicit Protect argument; kernel-wddm passes only
+#   PAGE_READWRITE / |PAGE_NOCACHE / |PAGE_WRITECOMBINE, pinned by source tests).
+REVIEWED_HVCI_IMPORT_EXCEPTIONS = {
+    "mmmapiospaceex",
+    "mmallocatecontiguousnodememory",
+}
+
+# Windows x64 kernel mode saves baseline XMM integer state across traps,
+# but forbids extended AVX/AVX-512 (ymm/zmm), x87/MMX, and floating-point arithmetic
+# without KeSaveExtendedProcessorState.
+
+
 
 # Windows x64 kernel mode saves baseline XMM integer state across traps,
 # but forbids extended AVX/AVX-512 (ymm/zmm), x87/MMX, and floating-point arithmetic
@@ -165,7 +224,7 @@ def _audit_sections(img: Pe64Image) -> List[str]:
     for sec in img.sections:
         if (sec.characteristics & rwx_mask) == rwx_mask:
             errors.append(
-                f"section '{sec.name}' is both writable and executable "
+                f"writable+executable (RWX) section '{sec.name}' is both writable and executable "
                 f"(MEM_WRITE|MEM_EXECUTE, characteristics=0x{sec.characteristics:08x})"
             )
 
@@ -191,7 +250,7 @@ def _audit_sections(img: Pe64Image) -> List[str]:
         ):
             errors.append(
                 f"section '{sec.name}' virtual address 0x{sec.virtual_address:x} "
-                f"is not aligned to SectionAlignment 0x{section_alignment:x}"
+                f"is not SectionAlignment-aligned (0x{section_alignment:x})"
             )
     return errors
 
@@ -209,15 +268,18 @@ def _audit_imports(img: Pe64Image) -> List[str]:
     forbidden_functions: List[str] = []
     for dll_name, funcs in img.imports.items():
         for func_name in funcs:
+            lname = func_name.lower()
             if (
                 func_name in FORBIDDEN_IMPORT_FUNCTIONS
                 or func_name.startswith(FORBIDDEN_IMPORT_FUNCTION_PREFIXES)
+                or lname in FORBIDDEN_HVCI_IMPORTS
+                or lname.startswith(FORBIDDEN_HVCI_IMPORT_PREFIXES)
             ):
                 forbidden_functions.append(f"{dll_name}!{func_name}")
     if forbidden_functions:
         errors.append(
-            "forbidden HVCI-impacted PE import function(s): "
-            + ", ".join(sorted(forbidden_functions))
+            "forbidden HVCI-incompatible (HVCI-impacted) PE import function(s): "
+            + ", ".join(sorted(set(forbidden_functions)))
         )
     return errors
 
@@ -230,6 +292,16 @@ def _audit_load_config(img: Pe64Image) -> List[str]:
             "table (half-marked image: CFG link flag without instrumentation)"
         ]
     return []
+
+
+def reviewed_hvci_exceptions_used(img: Pe64Image) -> List[str]:
+    """Imported functions admitted under REVIEWED_HVCI_IMPORT_EXCEPTIONS."""
+    used: List[str] = []
+    for dll_name, functions in img.imports.items():
+        for func in functions:
+            if func.lower() in REVIEWED_HVCI_IMPORT_EXCEPTIONS:
+                used.append(f"{dll_name}!{func}")
+    return sorted(used)
 
 
 def audit_pe_image(img: Pe64Image, disasm: str | None = None) -> Dict[str, object]:
@@ -258,6 +330,7 @@ def audit_pe_image(img: Pe64Image, disasm: str | None = None) -> Dict[str, objec
         "guard_cf": bool(img.dll_characteristics & DLL_CHAR_GUARD_CF),
         "load_config_cfg_table_present": img.load_config_cfg_table_present,
         "cet_compat": CET_COMPAT_UNMARKED,
+        "reviewed_hvci_import_exceptions": reviewed_hvci_exceptions_used(img),
         "import_dlls": {k: len(v) for k, v in img.imports.items()},
         "largest_stack": largest_stack,
         "simd_instructions": simd_count,
