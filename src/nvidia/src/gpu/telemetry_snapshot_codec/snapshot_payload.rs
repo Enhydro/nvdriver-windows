@@ -3,8 +3,9 @@
 
 use crate::gpu::chip_arch::ArchFamily;
 use crate::gpu::ecc_report::EccReport;
-use crate::gpu::nvml_policy_model::{evaluate_throttle, NvmlPolicy, PcieGen, ThrottleInputs};
+use crate::gpu::nvml_policy_model::{NvmlPolicy, PcieGen};
 use crate::gpu::telemetry::GpuTelemetrySnapshot;
+use crate::gpu::thermal_monitor::ThrottleReport;
 
 /// Policy-sourced maxima/trips, kept in dedicated labelled slots so a
 /// client can never mistake a policy ceiling for a live clock reading.
@@ -92,8 +93,9 @@ pub struct TelemetrySnapshotPayload {
     pub identity_missing: bool,
     /// Live telemetry snapshot fields; every `Option` is preserved on wire.
     pub snapshot: GpuTelemetrySnapshot,
-    /// Derived throttle mask from `evaluate_throttle`; `None` when policy is
-    /// unavailable so a zero cannot be mistaken for "no known reason".
+    /// Mask of *known-active* throttle reasons from the graded
+    /// [`ThrottleReport`]; `None` when policy is unavailable so a zero cannot
+    /// be mistaken for "no known reason".
     pub throttle_mask: Option<u64>,
     /// Effective power limit only when backed by a validated source; the
     /// builder does not promote a policy default into this field.
@@ -132,9 +134,10 @@ impl TelemetrySnapshotPayload {
     ///   all absent).
     /// - `effective_power_limit_mw` is only `snapshot.power_limit_mw`
     ///   (never the generation policy default).
-    /// - `throttle_mask` is evaluated only when the policy row is present,
-    ///   and only thermal/power inputs are fed; hardware-slowdown/idle live
-    ///   sources are currently unknown, so those bits are not claimed.
+    /// - `throttle_mask` comes from the graded [`ThrottleReport`] and holds
+    ///   known-active reasons only; `None` when the policy row is absent.
+    ///   Unknown live sources (`hw_slowdown`/`idle`) never contribute a bit
+    ///   and are never fed as literal `false` here.
     pub fn from_snapshot(
         arch: Option<ArchFamily>,
         identity_missing: bool,
@@ -143,17 +146,9 @@ impl TelemetrySnapshotPayload {
         ecc: EccReport,
     ) -> Self {
         let policy_limits = PolicyLimits::from_policy(policy);
+        let throttle_report = ThrottleReport::from_policy_and_snapshot(policy, &snapshot);
         let throttle_mask = if policy.power.present() {
-            Some(evaluate_throttle(
-                policy.thermal,
-                ThrottleInputs {
-                    temperature_deci_c: snapshot.temperature_deci_c,
-                    power_draw_mw: snapshot.power_draw_mw,
-                    power_limit_mw: snapshot.power_limit_mw,
-                    hw_slowdown: false,
-                    idle: false,
-                },
-            ))
+            Some(throttle_report.active_mask())
         } else {
             None
         };
