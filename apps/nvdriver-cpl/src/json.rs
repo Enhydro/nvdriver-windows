@@ -286,6 +286,78 @@ pub fn driver_health(assessment: &crate::driver_health::HealthAssessment) -> Str
     format!("{{\"command\":\"driver\",\"action\":\"health\",\"ok\":true,{inner}}}\n")
 }
 
+pub fn driver_packages(
+    packages: &[crate::driver_packages::DriverPackageRecord],
+    source: &str,
+) -> String {
+    let items = packages
+        .iter()
+        .map(|package| {
+            format!(
+                "{{\"published_name\":{},\"provider\":{},\"driver_version\":{},\"signer\":{},\"is_loaded\":{},\"is_staged\":{},\"rank\":{},\"date\":{},\"rollback_backup_designated\":{}}}",
+                quote(&package.published_name),
+                quote(&package.provider),
+                quote(&package.driver_version),
+                package
+                    .signer
+                    .as_deref()
+                    .map_or_else(|| "null".to_owned(), quote),
+                package.is_loaded,
+                package.is_staged,
+                package
+                    .rank
+                    .map_or_else(|| "null".to_owned(), |rank| rank.to_string()),
+                package
+                    .date
+                    .as_deref()
+                    .map_or_else(|| "null".to_owned(), quote),
+                package.rollback_backup_designated,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"command\":\"driver\",\"action\":\"list\",\"ok\":true,\"source\":{},\"packages\":[{}]}}\n",
+        quote(source),
+        items
+    )
+}
+
+pub fn driver_plan(
+    action: &str,
+    plan: &crate::driver_packages::DryRunPlan,
+    health_source: &str,
+) -> String {
+    let argv = plan
+        .argv
+        .iter()
+        .map(|argument| quote(argument))
+        .collect::<Vec<_>>()
+        .join(",");
+    let explanation = plan
+        .explanation
+        .iter()
+        .map(|line| quote(line))
+        .collect::<Vec<_>>()
+        .join(",");
+    let blocked = plan
+        .blocked_reasons
+        .iter()
+        .map(|line| quote(line))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"command\":\"driver\",\"action\":\"plan\",\"plan_action\":{},\"ok\":true,\"executed\":false,\"health_gate_source\":{},\"argv\":[{}],\"argv_text\":{},\"explanation\":[{}],\"requires_elevation\":{},\"blocked_reasons\":[{}]}}\n",
+        quote(action),
+        quote(health_source),
+        argv,
+        quote(&plan.argv_line()),
+        explanation,
+        plan.requires_elevation,
+        blocked
+    )
+}
+
 pub fn adapters(values: &[AdapterInfo]) -> String {
     let items = values.iter().map(|v| format!(
         "{{\"adapter_id\":{},\"name\":{},\"driver_version\":{},\"branch\":{},\"vram_total_mb\":{},\"vram_free_mb\":{},\"pci_location\":{},\"rebar_state\":{},\"tcc_mode_state\":{},\"power_state\":{},\"nvenc_sessions_max\":{},\"feature_mask\":{},\"wddm_caps_mask\":{},\"cuda_api_version\":{},\"p2p_caps_mask\":{},\"cuda_uva_range\":{}}}",

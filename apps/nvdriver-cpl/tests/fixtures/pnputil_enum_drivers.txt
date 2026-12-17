@@ -1,0 +1,25 @@
+Microsoft PnP Utility
+
+Published Name:     oem17.inf
+Original Name:      other_display.inf
+Provider Name:      Other Display Vendor
+Class Name:         Display
+Class GUID:         {4d36e968-e325-11ce-bfc1-08002be10318}
+Driver Version:     05/05/2024 3.4.5.6
+Signer Name:        Other Test Publisher
+
+Published Name:     oem43.inf
+Original Name:      nvdriver_wddm.inf
+Provider Name:      Example Graphics Corp
+Class Name:         Display
+Class GUID:         {4d36e968-e325-11ce-bfc1-08002be10318}
+Driver Version:     01/01/2026 0.2.0.0
+Signer Name:        Example Test Publisher
+
+Published Name:     oem42.inf
+Original Name:      nvdriver_wddm.inf
+Provider Name:      Example Graphics Corp
+Class Name:         Display
+Class GUID:         {4d36e968-e325-11ce-bfc1-08002be10318}
+Driver Version:     01/01/2025 0.1.0.0
+Signer Name:        Example Test Publisher

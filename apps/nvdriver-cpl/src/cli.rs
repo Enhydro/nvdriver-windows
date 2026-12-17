@@ -521,15 +521,26 @@ fn profile_path_default() -> PathBuf {
         .join(PROFILE_FILE)
 }
 
+const DRIVER_USAGE: &str = "usage: driver health [--scenario NAME] [--problem-code CODE] [--safe-boot normal|minimal|network|unknown] [--display-provider our_driver|basic|unknown|other:NAME] [--service-state running|stopped|disabled|absent|unknown] [--device-instance-id ID] [--json] | driver list [--json] | driver plan install|rollback|delete|disable <name-or-instance-id> [--health-scenario NAME] [--json]";
+
 fn driver_command(
     args: &[String],
     backend: &mut dyn GpuControlBackend,
     json: bool,
 ) -> Result<String, String> {
-    const USAGE: &str = "usage: driver health [--scenario NAME] [--problem-code CODE] [--safe-boot normal|minimal|network|unknown] [--display-provider our_driver|basic|unknown|other:NAME] [--service-state running|stopped|disabled|absent|unknown] [--device-instance-id ID] [--json]";
-    if args.first().map(String::as_str) != Some("health") {
-        return Err(USAGE.to_owned());
+    match args.first().map(String::as_str) {
+        Some("health") => driver_health_command(&args[1..], backend, json),
+        Some("list") => driver_list_command(&args[1..], backend, json),
+        Some("plan") => driver_plan_command(&args[1..], backend, json),
+        _ => Err(DRIVER_USAGE.to_owned()),
     }
+}
+
+fn driver_health_command(
+    args: &[String],
+    backend: &mut dyn GpuControlBackend,
+    json: bool,
+) -> Result<String, String> {
     if !backend.is_mock() {
         return Err(
             "driver health is available only with the mock backend (--mock); live SetupAPI/SCM/safe-boot reads are not wired"
@@ -542,7 +553,7 @@ fn driver_command(
     let mut display_override = None;
     let mut service_override = None;
     let mut device_instance_override = None;
-    let mut index = 1usize;
+    let mut index = 0usize;
     while let Some(argument) = args.get(index) {
         match argument.as_str() {
             "--scenario" => {
@@ -631,6 +642,141 @@ fn driver_command(
         Ok(crate::json::driver_health(&assessment))
     } else {
         Ok(assessment.lines().join("\n") + "\n")
+    }
+}
+
+fn driver_inventory(backend: &mut dyn GpuControlBackend) -> Result<Vec<crate::driver_packages::DriverPackageRecord>, String> {
+    if !backend.is_mock() {
+        return Err(
+            "driver inventory is available only with the mock backend (--mock); live SetupAPI driver-store enumeration is not wired"
+                .to_owned(),
+        );
+    }
+    crate::driver_packages::DriverPackageSource::list_packages(backend)
+        .map_err(|error| error.to_string())
+}
+
+fn driver_list_command(
+    args: &[String],
+    backend: &mut dyn GpuControlBackend,
+    json: bool,
+) -> Result<String, String> {
+    if !args.is_empty() {
+        return Err("usage: driver list [--json]".to_owned());
+    }
+    let packages = driver_inventory(backend)?;
+    if json {
+        return Ok(crate::json::driver_packages(
+            &packages,
+            if backend.is_mock() { "mock" } else { "backend_query" },
+        ));
+    }
+    let mut output = format!(
+        "Driver Store inventory (source: {}; read-only; no package was changed)\n",
+        if backend.is_mock() { "mock fixture" } else { "backend query" }
+    );
+    if packages.is_empty() {
+        output.push_str("No driver packages returned.\n");
+        return Ok(output);
+    }
+    for package in packages {
+        let state = match (package.is_loaded, package.is_staged) {
+            (true, true) => "loaded+staged",
+            (true, false) => "loaded",
+            (false, true) => "staged-only",
+            (false, false) => "not-staged",
+        };
+        output.push_str(&format!(
+            "  {} [{}]: provider={} version={} date={} signer={} rank={}\n",
+            package.published_name,
+            state,
+            package.provider,
+            package.driver_version,
+            package.date.as_deref().unwrap_or("unknown"),
+            package.signer.as_deref().unwrap_or("unknown"),
+            package
+                .rank
+                .map_or_else(|| "unknown".to_owned(), |rank| rank.to_string()),
+        ));
+    }
+    Ok(output)
+}
+
+fn driver_plan_command(
+    args: &[String],
+    backend: &mut dyn GpuControlBackend,
+    json: bool,
+) -> Result<String, String> {
+    const USAGE: &str = "usage: driver plan install|rollback|delete|disable <published-name|device-instance-id> [--health-scenario NAME] [--json]";
+    let action = args.first().map(String::as_str).ok_or(USAGE)?;
+    let target = args.get(1).ok_or(USAGE)?;
+    let mut scenario = "healthy".to_owned();
+    let mut index = 2usize;
+    while let Some(argument) = args.get(index) {
+        if argument == "--health-scenario" {
+            scenario = args
+                .get(index + 1)
+                .ok_or_else(|| "--health-scenario requires a name".to_owned())?
+                .clone();
+            index += 2;
+        } else {
+            return Err(format!("unexpected driver plan option {argument:?}"));
+        }
+    }
+    if !backend.is_mock() {
+        return Err(
+            "driver plan is available only with the mock backend (--mock); live SetupAPI driver-store access and elevation checks are not wired"
+                .to_owned(),
+        );
+    }
+    let mut plan = match action {
+        "install" => {
+            let packages = driver_inventory(backend)?;
+            let package = packages
+                .iter()
+                .find(|package| package.published_name == *target)
+                .ok_or_else(|| {
+                    format!("unknown published name {target:?}; run driver list to inspect inventory")
+                })?;
+            crate::driver_packages::plan_install_with_inventory(package, &packages)
+        }
+        "rollback" => {
+            let packages = driver_inventory(backend)?;
+            let package = packages
+                .iter()
+                .find(|package| package.published_name == *target)
+                .ok_or_else(|| {
+                    format!("unknown published name {target:?}; run driver list to inspect inventory")
+                })?;
+            crate::driver_packages::plan_rollback(package)
+        }
+        "delete" => {
+            let packages = driver_inventory(backend)?;
+            let package = packages
+                .iter()
+                .find(|package| package.published_name == *target)
+                .ok_or_else(|| {
+                    format!("unknown published name {target:?}; run driver list to inspect inventory")
+                })?;
+            crate::driver_packages::plan_delete(package)
+        }
+        "disable" => crate::driver_packages::plan_disable_device(target),
+        other => {
+            return Err(format!(
+                "unknown driver plan action {other:?}; expected install|rollback|delete|disable"
+            ));
+        }
+    };
+    let health = crate::driver_health::HealthInputs::mock_scenario(&scenario)?.assess();
+    crate::driver_packages::apply_health_gate(&mut plan, &health);
+    if json {
+        Ok(crate::json::driver_plan(
+            action,
+            &plan,
+            &health.source.label(),
+        ))
+    } else {
+        Ok(plan.lines().join("\n") + "\n")
     }
 }
 
@@ -724,6 +870,8 @@ fn help() -> String {
         "  diag bundle [--out PATH]       export redacted read-only JSON diagnostics (schema v3)",
         "  diag status ntstatus|nv_status CODE",
         "  driver health [--scenario NAME] assess injected driver health (mock only, read-only)",
+        "  driver list                    list fixture Driver Store packages (mock only, read-only)",
+        "  driver plan install|rollback|delete|disable TARGET  print dry-run PnPUtil plan (spawns nothing)",
         "  tuning [show|check KEY=VALUE] inspect tuning state or validate a request",
         "  --mock                        select the deterministic offline mock backend",
         "",
@@ -1779,6 +1927,137 @@ mod tests {
             ),
             Err("--samples must be between 1 and 600".to_owned())
         );
+    }
+
+    #[test]
+    fn driver_list_and_plans_are_dry_run_read_only_and_health_gated() {
+        let mut backend = MockBackend::default();
+        let list = run(&["driver".into(), "list".into()], &mut backend).unwrap();
+        assert!(list.contains("Driver Store inventory (source: mock fixture; read-only"));
+        assert!(list.contains("oem43.inf [loaded+staged]"));
+        assert!(list.contains("oem42.inf [staged-only]"));
+        assert!(list.contains("oem17.inf [staged-only]"));
+
+        let json_list = run(
+            &["--json".into(), "driver".into(), "list".into()],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(json_list.contains("\"command\":\"driver\",\"action\":\"list\""));
+        assert!(json_list.contains("\"source\":\"mock\""));
+        assert!(json_list.contains("\"published_name\":\"oem43.inf\""));
+        assert!(json_list.contains("\"is_loaded\":true"));
+        assert!(json_list.contains("\"rollback_backup_designated\":false"));
+
+        let install = run(
+            &[
+                "driver".into(),
+                "plan".into(),
+                "install".into(),
+                "oem42.inf".into(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(install.contains("Dry-run plan (executed: no; requires elevation: true): pnputil /add-driver oem42.inf /install"));
+        assert!(install.contains("blocked reason: not elevated"));
+        assert!(install.contains("Driver rank was not reported by this inventory"));
+        assert!(!install.contains("safe mode"));
+        assert!(!install.contains("BasicDisplay fallback"));
+
+        let json_plan = run(
+            &[
+                "--json".into(),
+                "driver".into(),
+                "plan".into(),
+                "install".into(),
+                "oem42.inf".into(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(json_plan.contains("\"command\":\"driver\",\"action\":\"plan\""));
+        assert!(json_plan.contains("\"plan_action\":\"install\""));
+        assert!(json_plan.contains("\"executed\":false"));
+        assert!(json_plan.contains("\"argv\":[\"pnputil\",\"/add-driver\",\"oem42.inf\",\"/install\"]"));
+        assert!(json_plan.contains("\"health_gate_source\":\"mock\""));
+        assert!(json_plan.contains("not elevated"));
+
+        let safe_install = run(
+            &[
+                "driver".into(),
+                "plan".into(),
+                "install".into(),
+                "oem42.inf".into(),
+                "--health-scenario".into(),
+                "safe-mode".into(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(safe_install.contains("blocked reason: driver health gate: Windows safe mode reported"));
+        assert!(safe_install.contains("blocked reason: driver health gate: BasicDisplay fallback"));
+
+        let rollback = run(
+            &[
+                "driver".into(),
+                "plan".into(),
+                "rollback".into(),
+                "oem43.inf".into(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(rollback.contains("(no command generated; manual action only)"));
+        assert!(rollback.contains("blocked reason: rollback backup is not designated"));
+        assert!(rollback.contains("no public PnPUtil rollback verb exists"));
+
+        let delete = run(
+            &[
+                "driver".into(),
+                "plan".into(),
+                "delete".into(),
+                "oem43.inf".into(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(delete.contains("pnputil /delete-driver oem43.inf /uninstall"));
+        assert!(delete.contains("reported as loaded"));
+
+        let disable = run(
+            &[
+                "driver".into(),
+                "plan".into(),
+                "disable".into(),
+                "PCI\\VEN_0000&DEV_0000\\1".into(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(disable.contains("pnputil /disable-device PCI\\VEN_0000&DEV_0000\\1"));
+        assert!(run(
+            &[
+                "driver".into(),
+                "plan".into(),
+                "install".into(),
+                "missing.inf".into()
+            ],
+            &mut backend
+        )
+        .is_err());
+        assert!(run(
+            &[
+                "driver".into(),
+                "plan".into(),
+                "disable".into(),
+                "x".into(),
+                "--health-scenario".into(),
+                "bogus".into()
+            ],
+            &mut backend
+        )
+        .is_err());
     }
 
     #[test]
