@@ -3342,7 +3342,6 @@ mod tests {
         // dispatcher and are asserted NOT_SUPPORTED separately below.
         for (c, len) in [
             (cmd::NV2080_CTRL_CMD_GPU_GET_GID_INFO, 32usize),
-            (cmd::NV2080_CTRL_CMD_CLK_GET_INFO, 12),
             (cmd::NV2080_CTRL_CMD_NVLINK_GET_NVLINK_CAPS, 48),
             (cmd::NV2080_CTRL_CMD_BUS_GET_PCIE_SUPPORTED_GPU_ATOMICS, 4),
             (cmd::NV90F1_CTRL_CMD_VASPACE_GET_GMMU_FORMAT, 4),
@@ -3374,6 +3373,8 @@ mod tests {
             (cmd::NV2080_CTRL_CMD_FAN_COOLER_GET_STATUS, 8),
             (cmd::NV2080_CTRL_CMD_PERF_GET_UTILIZATION, 16),
             (cmd::NV2080_CTRL_CMD_ECC_GET_AGGREGATE_ERROR_COUNTS, 16),
+            (cmd::NV2080_CTRL_CMD_CLK_GET_INFO, 12),
+            (cmd::NV2080_CTRL_CMD_CLK_GET_PSTATES2_INFO, 12),
         ] {
             let total = 0x30 + RmControlInlineHeader::SIZE + len;
             let mut pkt = vec![0xaa; total];

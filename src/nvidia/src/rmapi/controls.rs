@@ -812,29 +812,16 @@ fn handle_gpu_gid_info(specs: &ChipSpecs, params: &mut [u8]) -> NvStatus {
 }
 
 #[inline(never)]
-fn handle_clk_info(specs: &ChipSpecs, params: &mut [u8]) -> NvStatus {
+fn handle_clk_info(params: &mut [u8]) -> NvStatus {
     if params.len() < 12 {
         return NvStatus::INVALID_ARGUMENT;
     }
-    let sm_khz = if specs.pci_device_id == 0x2b85 {
-        2_407_000
-    } else {
-        1_530_000
-    };
-    let mem_khz = if specs.pci_device_id == 0x2b85 {
-        14_000_000
-    } else {
-        877_000
-    };
-    // Preserve params[0x04..0x10] (clkInfoListSize + NvP64 clkInfoList) when called as
-    // pointer-bearing NV2080_CTRL_CMD_CLK_GET_INFO (0x2080_1002); admin.rs marshals entries.
-    if params.len() == 16 && rd32(params, 0x04) > 0 && rd32(params, 0x04) <= 32 {
-        return NvStatus::OK;
-    }
-    wr32(params, 0x00, 0x0000_0003); // GPC + MCLK domains
-    wr32(params, 0x04, sm_khz);
-    wr32(params, 0x08, mem_khz);
-    NvStatus::OK
+    // T5 (docs/TELEMETRY_NVML_KERNEL_WIRING_SPEC.md §6): the local
+    // dispatcher has no live clock source, and the pointer-bearing
+    // CLK_GET_INFO reply shape is unvalidated (the old empty-list OK
+    // shape is refused here too). Report unavailable; params are left
+    // untouched instead of writing per-PCI-ID fabricated kHz values.
+    NvStatus::NOT_SUPPORTED
 }
 
 #[inline(never)]
@@ -1070,7 +1057,7 @@ pub fn dispatch_rm_control_with_gpu_id(
             NvStatus::OK
         }
         cmd::NV2080_CTRL_CMD_CLK_GET_INFO | cmd::NV2080_CTRL_CMD_CLK_GET_PSTATES2_INFO => {
-            handle_clk_info(&specs, params)
+            handle_clk_info(params)
         }
         cmd::NV2080_CTRL_CMD_BUS_GET_PCIE_SUPPORTED_GPU_ATOMICS => {
             if params.len() < 4 {
@@ -1390,6 +1377,8 @@ mod chip_specs_tests {
             (cmd::NV2080_CTRL_CMD_PMGR_PWR_POLICY_LIMIT_GET, 12),
             (cmd::NV2080_CTRL_CMD_FAN_COOLER_GET_STATUS, 8),
             (cmd::NV2080_CTRL_CMD_ECC_GET_AGGREGATE_ERROR_COUNTS, 16),
+            (cmd::NV2080_CTRL_CMD_CLK_GET_INFO, 12),
+            (cmd::NV2080_CTRL_CMD_CLK_GET_PSTATES2_INFO, 12),
         ];
         for identity in [ampere(0x174a_1000), None] {
             for &(control, len) in cases {
@@ -1418,6 +1407,21 @@ mod chip_specs_tests {
                 "control {control:#010x} short params"
             );
         }
+        // Pointer-bearing 16-byte CLK_GET_INFO shape (listSize > 0) must
+        // refuse NOT_SUPPORTED without touching params or returning an
+        // empty-list OK.
+        let mut clk_list = [0xaau8; 16];
+        clk_list[4..8].copy_from_slice(&2u32.to_le_bytes());
+        let clk_before = clk_list;
+        assert_eq!(
+            dispatch_rm_control(
+                ampere(0x174a_1000),
+                cmd::NV2080_CTRL_CMD_CLK_GET_INFO,
+                &mut clk_list
+            ),
+            NvStatus::NOT_SUPPORTED
+        );
+        assert_eq!(clk_list, clk_before);
     }
 
     #[test]

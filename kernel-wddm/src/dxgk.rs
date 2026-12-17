@@ -1489,6 +1489,7 @@ pub(crate) mod kmdod;
 /// delegation seat (`gsp_session::ampere` consults it at StartDevice).
 pub use kmdod::present_gate::PresentGate;
 mod paging_counters;
+mod perf_availability;
 mod stop_trace;
 mod umd_private;
 
@@ -4184,22 +4185,31 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                     )
                 };
                 out.fill(0);
-                // DXGK_NODE_PERFDATA: Frequency / MaxFrequency / MaxFrequencyOC (Hz)
-                // from the `nvml_policy_model` graphics ceiling. Utilization
-                // fields stay zero: no real submissions exist yet, so no
-                // utilization is fabricated (see TASKMGR_GPU_TELEMETRY.md).
+                // DXGK_NODE_PERFDATA (0x30 B): `node_perf_from` keeps the
+                // current Frequency live-only and the maxima as labelled
+                // policy ceilings. T2: the pointer-bearing CLK_GET_INFO
+                // reply shape is unvalidated, so the live clock argument is
+                // None -> Frequency wire 0 + KdNodeNF availability marker,
+                // never a policy ceiling masquerading as a current reading.
+                // Utilization fields stay zero: no real submissions exist
+                // yet (see TASKMGR_GPU_TELEMETRY.md). Voltages/latency stay
+                // unavailable (0 from the initial fill).
                 let arch = ctx
                     .adapter
                     .identity
                     .map_or(ArchFamily::Blackwell2, |id| id.arch_family);
-                let hz: u64 = u64::from(
-                    nv_win_core::gpu::nvml_policy_model::policy_for(arch)
-                        .clocks
-                        .graphics_max_khz,
-                ) * 1000;
-                out[0x00..0x08].copy_from_slice(&hz.to_le_bytes());
-                out[0x08..0x10].copy_from_slice(&hz.to_le_bytes());
-                out[0x10..0x18].copy_from_slice(&hz.to_le_bytes());
+                let policy = nv_win_core::gpu::nvml_policy_model::policy_for(arch);
+                let node = nv_win_core::gpu::telemetry::node_perf_from(&policy, None);
+                out[0x00..0x08].copy_from_slice(&node.frequency_hz.unwrap_or(0).to_le_bytes());
+                out[0x08..0x10].copy_from_slice(&node.max_frequency_hz.unwrap_or(0).to_le_bytes());
+                out[0x10..0x18]
+                    .copy_from_slice(&node.max_frequency_oc_hz.unwrap_or(0).to_le_bytes());
+                out[0x18..0x1c].copy_from_slice(&node.voltage_mv.unwrap_or(0).to_le_bytes());
+                out[0x1c..0x20].copy_from_slice(&node.voltage_max_mv.unwrap_or(0).to_le_bytes());
+                out[0x20..0x24].copy_from_slice(&node.voltage_max_oc_mv.unwrap_or(0).to_le_bytes());
+                out[0x28..0x30]
+                    .copy_from_slice(&node.max_transition_latency.unwrap_or(0).to_le_bytes());
+                perf_availability::record_node_perf_availability(&node);
                 NtStatus::SUCCESS.raw()
             }
         }
@@ -4254,12 +4264,14 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                     )
                 };
                 out.fill(0);
-                // DXGK_ADAPTER_PERFDATA (d3dkmdt.h, 0x38 B), filled from a
-                // `telemetry::GpuTelemetrySnapshot` via
-                // `telemetry::to_adapter_perfdata`: live GSP temperature when
-                // read, memory clocks from the `nvml_policy_model` row.
-                // Fan/power stay 0 (not available) — the previous fixed
-                // Power=73 placeholder is gone; no fake telemetry.
+                // DXGK_ADAPTER_PERFDATA (d3dkmdt.h, 0x38 B), assembled by
+                // `telemetry::adapter_perfdata_from`: current memory clock,
+                // fan RPM, and power come ONLY from live snapshot values
+                // (none seated yet except gsp temperature -> wire 0 plus
+                // KdMemNA/KdPwrNA/KdFanNA availability markers), while
+                // MaxMemoryFrequency/MaxMemoryFrequencyOC carry only the
+                // labelled policy ceiling. The previous fixed Power=73
+                // placeholder is gone; no fake telemetry.
                 // +0x00 MemoryFrequency, +0x08 MaxMemoryFrequency, +0x10 MaxMemoryFrequencyOC,
                 // +0x28 FanRPM, +0x2c Power (0.1%), +0x30 Temperature (0.1 C)
                 let arch = ctx
@@ -4267,15 +4279,14 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                     .identity
                     .map_or(ArchFamily::Blackwell2, |id| id.arch_family);
                 let policy = nv_win_core::gpu::nvml_policy_model::policy_for(arch);
-                let mem_hz = u64::from(policy.clocks.memory_max_khz) * 1000;
                 let snapshot = nv_win_core::gpu::telemetry::GpuTelemetrySnapshot {
                     temperature_deci_c: temp_deci_c,
-                    memory_clock_khz: Some(policy.clocks.memory_max_khz),
-                    max_memory_frequency_hz: Some(mem_hz),
-                    max_memory_frequency_oc_hz: Some(mem_hz),
+                    memory_clock_khz: None,
+                    max_memory_frequency_hz: None,
+                    max_memory_frequency_oc_hz: None,
                     ..nv_win_core::gpu::telemetry::GpuTelemetrySnapshot::default()
                 };
-                let perf = nv_win_core::gpu::telemetry::to_adapter_perfdata(&snapshot);
+                let perf = nv_win_core::gpu::telemetry::adapter_perfdata_from(&policy, &snapshot);
                 out[0x00..0x08]
                     .copy_from_slice(&perf.memory_frequency_hz.unwrap_or(0).to_le_bytes());
                 out[0x08..0x10]
@@ -4289,23 +4300,11 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                     .copy_from_slice(&perf.temperature_deci_c.unwrap_or(0).to_le_bytes());
                 // The wire has no validity bit, so a failed live read and a
                 // real 0.0 C both emit zero above. Distinguish them in the
-                // klog (spec §3 rule 2): KdTempNA records availability
-                // transitions only (a=1 unavailable, a=0 recovered, b=deci-C
-                // at the transition). The live GSP temperature read above
-                // remains the one real source; no fallback value is invented.
-                {
-                    static TEMP_AVAIL_LAST: core::sync::atomic::AtomicU64 =
-                        core::sync::atomic::AtomicU64::new(u64::MAX);
-                    record_if_changed(
-                        &TEMP_AVAIL_LAST,
-                        b"KdTempNA",
-                        u64::from(temp_deci_c.is_none()),
-                        u64::from(temp_deci_c.is_none()),
-                        u64::from(temp_deci_c.unwrap_or(0)),
-                        0,
-                        0,
-                    );
-                }
+                // klog (spec §3 rule 2): the helper logs availability
+                // transitions only (a=1 unavailable, a=0 recovered,
+                // b=value at the transition). The live GSP temperature read
+                // above remains the one real source; no fallback is invented.
+                perf_availability::record_adapter_perf_availability(temp_deci_c, &perf);
                 NtStatus::SUCCESS.raw()
             }
         }
