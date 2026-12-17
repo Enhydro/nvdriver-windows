@@ -18,6 +18,14 @@ Host-only tests that require no physical GPU, no Administrator privileges, and n
      - No unexpected CRT or pageable-only imports in non-pageable sections
 4. **Oracle Vectors (`*_vectors.rs`)**
    - Recorded outputs from stock driver disassembly/emulation oracles. Any disagreement between Rust output and an oracle vector fails the test and indicates a parity bug to investigate via REA.
+   - **`[A]` Drift-guard pattern for future goldens:** name the generator
+     and regeneration command in the file header, add a checked-in
+     drift test using the `check_vectors_fresh` pattern in
+     [`src/nvidia/tests/fuzz_gate5_journal.rs`](../src/nvidia/tests/fuzz_gate5_journal.rs)
+     (committed bytes must equal generator output exactly), and justify
+     any vector change with an REA note citing the open-source
+     derivation. Never hand-edit vectors to make a test pass; shared
+     Rust/Python mirrors fail in either direction.
 
 ---
 

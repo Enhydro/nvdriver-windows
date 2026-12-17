@@ -135,6 +135,12 @@ fn round_trip_preserves_entries_seal_and_hang() {
 // `tests/parity/test_vmrun_g5_journal.py::DiffVectorTests` decodes
 // every vector with the Python mirror and compares the accounting /
 // seal / hung-step fields against the Rust expectations below.
+//
+// Future `*_vectors.rs` / JSON goldens follow the same pattern: name
+// the generator + regeneration command in the header, compare with a
+// checked-in drift test (see `check_vectors_fresh` and the doc note in
+// docs/OFFLINE_TESTING.md), and justify any vector change with an REA
+// note citing the open-source derivation (never edit vectors to pass).
 // ---------------------------------------------------------------------------
 
 fn diff_status_name(status: JournalStatus) -> &'static str {
@@ -284,9 +290,29 @@ fn build_diff_vectors_json() -> String {
     out
 }
 
-fn diff_vectors_path() -> std::path::PathBuf {
+fn repo_relative_path(relative: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/parity/g5_journal_diff_vectors.json")
+        .join("../..")
+        .join(relative)
+}
+
+fn diff_vectors_path() -> std::path::PathBuf {
+    repo_relative_path("tests/parity/g5_journal_diff_vectors.json")
+}
+
+/// Shared drift-guard helper for checked-in vector goldens: the committed
+/// bytes must equal the generator output exactly (mirrors the F7 vector
+/// governance rule in docs/OFFLINE_TESTING.md §4).
+fn check_vectors_fresh(path: &std::path::Path, generated: &str) -> Result<(), String> {
+    let checked_in =
+        std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    if checked_in != generated {
+        return Err(format!(
+            "{} drifted from the Rust generator; regenerate (see header comment in fuzz_gate5_journal.rs)",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 #[test]
@@ -308,13 +334,19 @@ fn write_diff_vectors_when_requested() {
 
 #[test]
 fn diff_vectors_checked_in_match_regeneration() {
-    let path = diff_vectors_path();
-    let checked_in =
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    assert_eq!(
-        checked_in,
-        build_diff_vectors_json(),
-        "g5_journal_diff_vectors.json drifted from the Rust generator; \
-         regenerate (see header comment in fuzz_gate5_journal.rs)"
-    );
+    check_vectors_fresh(&diff_vectors_path(), &build_diff_vectors_json())
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test]
+fn check_vectors_fresh_helper_accepts_equal_and_rejects_drift() {
+    let dir = std::env::temp_dir().join(format!("nv-win-core-vector-fresh-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("probe_vectors.json");
+    std::fs::write(&path, "golden").unwrap();
+    assert!(check_vectors_fresh(&path, "golden").is_ok());
+    let err = check_vectors_fresh(&path, "drifted").unwrap_err();
+    assert!(err.contains("drifted"), "{err}");
+    assert!(check_vectors_fresh(&dir.join("missing.json"), "golden").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
 }
