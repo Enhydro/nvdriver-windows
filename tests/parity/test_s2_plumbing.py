@@ -93,7 +93,7 @@ class S2PlumbingTests(unittest.TestCase):
         )
         ensure_at = run.index("if !ampere_s2_ensure_arena(session) { return 2; }")
         exec_at = run.index(
-            "session.ampere_s2_register_scanout(gate, state, cap, request)"
+            "session.ampere_s2_register_scanout(gate, state, lock, cap, request)"
         )
         self.assertLess(ensure_at, exec_at)
         entry = _between(
@@ -112,7 +112,7 @@ class S2PlumbingTests(unittest.TestCase):
         allowed_at = entry.index("ampere_s2_dispatch_allowed(gate)")
         deny_at = entry.index("return 2;")
         run_at = entry.index(
-            "ampere_s2_dispatch_run(session, gate, state, cap, request)"
+            "ampere_s2_dispatch_run(session, gate, state, lock, cap, request)"
         )
         self.assertLess(allowed_at, deny_at)
         self.assertLess(deny_at, run_at)

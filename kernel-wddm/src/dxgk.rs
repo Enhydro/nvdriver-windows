@@ -1617,6 +1617,7 @@ pub(crate) mod kmdod;
 /// delegation seat (`gsp_session::ampere` consults it at StartDevice).
 pub use kmdod::present_gate::PresentGate;
 mod display_hooks;
+pub(crate) mod notifier_bind;
 mod paging_counters;
 mod perf_availability;
 mod power_log;

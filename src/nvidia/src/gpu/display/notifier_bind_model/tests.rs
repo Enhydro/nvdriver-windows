@@ -469,3 +469,39 @@ fn an_unbound_tick_publishes_invalid_never_a_stale_valid_sample() {
     assert!(!r.notifier_valid());
     assert_eq!(r.notifier_words(), [0; NOTIFIER_DWORDS]);
 }
+
+#[test]
+fn bind_sample_finished_same_pa_rebind_clears_sample_on_generation_bump() {
+    // FLIP-4 host model pin: bind -> sample valid(Finished) -> same-PA
+    // rebind (withdraw-first) -> the generation bump clears the sampled
+    // record so no pre-rebind sample survives as stale-valid; only a fresh
+    // tick read under the new generation can publish a valid sample.
+    let (mut m, mut c, mut r) = (FakeMapper::default(), chain(), ProofReadiness::new());
+    let mut b = bound(PA_A, &mut m, &mut c, &mut r);
+    let reader = FakeReader::with(FINISHED);
+    b.refresh_on_tick(TickSource::CrtcVsyncIrq, &reader, &c, &mut r)
+        .unwrap();
+    assert!(r.notifier_valid());
+    assert_eq!(r.notifier_words(), FINISHED);
+    assert!(r.proof_ready());
+    assert_eq!(r.binding_generation(), 1);
+
+    b.withdraw(&mut c, &mut r, ClearReason::Unbind);
+    b.release_pending(&mut m).unwrap();
+    b.stage(PA_A, &mut m).unwrap();
+    b.publish(&mut c, &mut r).unwrap();
+    assert_eq!(c.current_binding_generation(), 2, "same-PA rebind bumps");
+    assert_eq!(r.binding_generation(), 2);
+    assert!(
+        !r.notifier_valid(),
+        "same-PA rebind clears the old sample instead of reusing it"
+    );
+    assert_eq!(r.notifier_words(), [0; NOTIFIER_DWORDS]);
+    assert!(!r.proof_ready());
+
+    let fresh = b
+        .refresh_on_tick(TickSource::CrtcVsyncIrq, &reader, &c, &mut r)
+        .unwrap();
+    assert!(fresh.valid);
+    assert!(r.proof_ready());
+}

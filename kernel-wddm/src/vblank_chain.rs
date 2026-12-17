@@ -1264,6 +1264,10 @@ pub fn program_and_ack_head(
     for _ in 0..8 {
         let verdict = call_program_seat(gate, state, cur.0, cur.1, cur.2, cur.3, cur.4, cur.5);
         if verdict == crate::flip_program::SEAT_OK {
+            // S1b per-flip re-arm (plan s11.4): the publish/ack path is the
+            // single owner. Inside the SEAT_OK arm only so today's deny-only
+            // C4 seat (never SEAT_OK) cannot reach it; FLIP-5 makes it live.
+            state.chain.note_notifier_rearmed();
             sample_notifier_snapshot(state);
             // Defensive ack failure (plan s11.2): treat as a
             // refusal (counted) — never leave the token stuck
@@ -1900,6 +1904,31 @@ pub(crate) fn note_notifier_mapped(state: &mut VblankChainState, mapped_va: usiz
 /// IRQL: any (pure read under the caller's lock).
 pub fn notifier_bound(state: &VblankChainState) -> bool {
     state.notifier_record_pa != 0
+}
+
+/// Executor-resolved PA of the core UPDATE notifier record (0 = unbound).
+/// Pure read for the PASSIVE binding executor's withdraw/rebind decisions.
+///
+/// IRQL: any (pure read under the caller's lock).
+pub(crate) fn notifier_record_pa(state: &VblankChainState) -> u64 {
+    state.notifier_record_pa
+}
+
+/// Pre-mapped record VA of the notifier page (0 = none). Pure read for the
+/// PASSIVE binding executor; the sampler itself reads this field directly.
+///
+/// IRQL: any (pure read under the caller's lock).
+pub(crate) fn notifier_mapped_va(state: &VblankChainState) -> usize {
+    state.notifier_mapped_va
+}
+
+/// Whether a live binding is published and the readiness mirror carries the
+/// same nonzero chain generation (the sampler's currency predicate as a read).
+///
+/// IRQL: any (pure read under the caller's lock).
+pub(crate) fn notifier_binding_current(state: &VblankChainState) -> bool {
+    let generation = state.chain.current_binding_generation();
+    generation != 0 && state.readiness.binding_generation() == generation
 }
 
 /// S1b sampler seat (read-only): reads the 16 B notifier record

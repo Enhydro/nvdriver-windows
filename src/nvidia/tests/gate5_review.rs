@@ -38,6 +38,7 @@ const VBLANK_RS: &str = include_str!("../../../kernel-wddm/src/vblank_chain.rs")
 const DXGK_RS: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
 const PERMIT_IO_RS: &str = include_str!("../../../kernel-wddm/src/permit_io.rs");
 const GSP_SESSION_RS: &str = include_str!("../../../kernel-wddm/src/gsp_session.rs");
+const NOTIFIER_BIND_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/notifier_bind.rs");
 const FLIP_CHAIN_RS: &str = include_str!("../src/gpu/display/flip_chain_model.rs");
 const SCANOUT_PRESENTER_RS: &str = include_str!("../src/gpu/display/scanout_presenter.rs");
 const PRESENT_MODEL_RS: &str = include_str!("../src/gpu/display/present_model.rs");
@@ -1157,16 +1158,37 @@ fn stageb_readiness_lifecycle_pinned() {
         VBLANK_RS.contains("fn clear_readiness("),
         "shared readiness-clear helper missing"
     );
-    for setter in [
-        "note_program_flip_ready(",
-        "note_registration_ready(",
-        "note_notifier_binding(",
-    ] {
-        assert!(
-            !DXGK_RS.contains(setter) && !AMPERE_RS.contains(setter),
-            "{setter} must have no call sites until its C3/C4 seat lands"
-        );
-    }
+    assert!(
+        !DXGK_RS.contains("note_program_flip_ready(")
+            && !AMPERE_RS.contains("note_program_flip_ready(")
+            && !NOTIFIER_BIND_RS.contains("note_program_flip_ready("),
+        "note_program_flip_ready( must have no call sites until its C4 seat lands"
+    );
+    // FLIP-4 S1b binding executor seat: the two notifier binding setters
+    // and the registration-ready bit now have exactly one caller module
+    // (`dxgk/notifier_bind.rs`), never the DDI root or the S2 executor.
+    assert!(
+        !DXGK_RS.contains("note_registration_ready(")
+            && !AMPERE_RS.contains("note_registration_ready(")
+            && !DXGK_RS.contains("note_notifier_binding(")
+            && !AMPERE_RS.contains("note_notifier_binding("),
+        "binding/registration setters stay out of dxgk.rs/ampere.rs (seat module only)"
+    );
+    assert_eq!(
+        NOTIFIER_BIND_RS.matches("note_registration_ready(").count(),
+        1,
+        "registration-ready has exactly one seat caller"
+    );
+    assert_eq!(
+        NOTIFIER_BIND_RS.matches("note_notifier_binding(").count(),
+        3,
+        "binding seat calls the binding setter for withdraw, publish and refusal clear"
+    );
+    assert_eq!(
+        NOTIFIER_BIND_RS.matches("note_notifier_mapped(").count(),
+        1,
+        "mapped VA publish has exactly one seat caller"
+    );
 }
 
 /// TDR R1/R4 kernel-seat pins (spec `docs/TDR_RECOVERY_KERNEL_SPEC.md`
@@ -1800,8 +1822,9 @@ fn stageb_scratch_no_alias_pinned() {
 fn stageb_rearm_site_pinned() {
     // Re-arm single-call-site rule (Orch A ruling): exactly ONE
     // `note_notifier_rearmed(` call site in kernel-wddm, in the
-    // publish/ack path. Zero today (push seat not yet stacked);
-    // the wiring commit flips this assert to == 1 at its site.
+    // publish/ack path. FLIP-4 lands it inside the SEAT_OK arm of
+    // `program_and_ack_head` (unreachable today; SEAT_OK never
+    // returned until FLIP-5).
     fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
@@ -1829,8 +1852,34 @@ fn stageb_rearm_site_pinned() {
         sites += src.matches("note_notifier_rearmed(").count();
     }
     assert_eq!(
-        sites, 0,
-        "re-arm call site must land only in the publish/ack wiring commit (exactly one site)"
+        sites, 1,
+        "re-arm call site must be exactly one kernel site (publish/ack path)"
+    );
+    let rearm_at = VBLANK_RS
+        .find("state.chain.note_notifier_rearmed();")
+        .expect("re-arm call site missing from vblank_chain");
+    let seat_at = VBLANK_RS
+        .find("pub fn program_and_ack_head(")
+        .expect("program_and_ack_head missing");
+    let ok_at = VBLANK_RS[seat_at..]
+        .find("verdict == crate::flip_program::SEAT_OK")
+        .map(|o| o + seat_at)
+        .expect("SEAT_OK arm missing");
+    let ok_end = VBLANK_RS[ok_at..]
+        .find("consume_refusal_batch(")
+        .map(|o| o + ok_at)
+        .expect("SEAT_OK arm close missing");
+    assert!(
+        seat_at < ok_at && ok_at < rearm_at && rearm_at < ok_end,
+        "re-arm must sit inside the SEAT_OK ack branch (unreachable today)"
+    );
+    let sample_at = VBLANK_RS[seat_at..]
+        .find("sample_notifier_snapshot(state);")
+        .map(|o| o + seat_at)
+        .expect("sampler call missing");
+    assert!(
+        rearm_at < sample_at,
+        "per-flip re-arm must precede the post-push sampler inside the arm"
     );
 }
 
