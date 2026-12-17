@@ -6802,6 +6802,8 @@ fn warp_mscb_escape(buf: &mut [u8]) -> Option<NtStatusRaw> {
     Some(NtStatus::SUCCESS.raw())
 }
 
+/// `DxgkDdiEscape`. IRQL: PASSIVE_LEVEL [D] (escape marshaling
+/// contract; user-pointer copies require PASSIVE_LEVEL).
 unsafe extern "system" fn dxgk_ddi_escape(
     miniport_device_context: Pvoid,
     escape: *const DxgkArgEscape,
@@ -6825,6 +6827,13 @@ unsafe extern "system" fn dxgk_ddi_escape(
             esc.private_driver_data_size as usize,
         )
     };
+    // T4-refuse (`docs/TELEMETRY_NVML_KERNEL_WIRING_SPEC.md` §6/T4):
+    // pointer-bearing CLK_GET_INFO has no validated live-forward shape;
+    // refuse before any marshaling/write so the caller buffer is untouched.
+    // IRQL: PASSIVE_LEVEL (escape marshaling contract).
+    if nv_win_abi::escape_params::is_clk_get_info_escape(buf) {
+        return NtStatus::NOT_SUPPORTED.raw();
+    }
     // Foreign (non-NVIDIA) escapes, e.g. WARP `MSCB_Escape` during d3d10warp `CreateDevice`
     // (`docs/UMD_D3D11_CONTRACT.md` §9): never interpret the payload; log size + first two dwords (rate-limited)
     // and return a defined NTSTATUS (STATUS_NOT_SUPPORTED) without touching RM/GSP state.
@@ -6952,15 +6961,15 @@ unsafe extern "system" fn dxgk_ddi_escape(
             }
         }
     }
-    // Handle pointer-bearing `NV2080_CTRL_CMD_BUS_GET_INFO` (`0x2080_1802`) and
-    // `NV2080_CTRL_CMD_CLK_GET_INFO` (`0x2080_1002`) at PASSIVE_LEVEL for D3DKMTEscape callers
-    // (such as `nvml.dll` / `nvidia-smi` / `nvcuda64.dll`).
+    // Handle pointer-bearing `NV2080_CTRL_CMD_BUS_GET_INFO` (`0x2080_1802`) at
+    // PASSIVE_LEVEL for D3DKMTEscape callers (such as `nvml.dll` /
+    // `nvidia-smi` / `nvcuda64.dll`). CLK_GET_INFO is refused earlier above.
     if buf.len() >= 0x50 {
         let eid = u32_at(buf, 0x10).unwrap_or(0);
         let (esc_cmd, hdr16, status_off) = if eid == 0x0500_002b && buf.len() >= 0x54 {
             let cmd = u32_at(buf, 0x38).unwrap_or(0);
             let psize = u32_at(buf, 0x3c).unwrap_or(0) as usize;
-            if (cmd == 0x2080_1802 || cmd == 0x2080_1002) && psize >= 16 {
+            if cmd == 0x2080_1802 && psize >= 16 {
                 let mut h = [0u8; 16];
                 h.copy_from_slice(&buf[0x44..0x54]);
                 (cmd, h, 0x40usize)
@@ -6971,7 +6980,7 @@ unsafe extern "system" fn dxgk_ddi_escape(
             let cmd = u32_at(buf, 0x38).unwrap_or(0);
             let params_uptr = u64_at(buf, 0x40).unwrap_or(0);
             let psize = u32_at(buf, 0x48).unwrap_or(0) as usize;
-            if (cmd == 0x2080_1802 || cmd == 0x2080_1002)
+            if cmd == 0x2080_1802
                 && psize >= 16
                 && params_uptr >= 0x10000
                 && params_uptr < 0x0000_7fff_ffff_0000
@@ -7088,34 +7097,6 @@ unsafe extern "system" fn dxgk_ddi_escape(
                     buf[0x2c..0x30].copy_from_slice(&0u32.to_le_bytes());
                     return NtStatus::SUCCESS.raw();
                 }
-            }
-        } else if esc_cmd == 0x2080_1002 {
-            let cnt = u32_at(&hdr16, 4).unwrap_or(0) as usize;
-            let uptr = u64_at(&hdr16, 8).unwrap_or(0);
-            if cnt > 0 && cnt <= 32 && uptr >= 0x10000 && uptr < 0x0000_7fff_ffff_0000 {
-                let mut entry = [0u8; 28];
-                for i in 0..cnt {
-                    let ea = uptr.wrapping_add((i * 28) as u64);
-                    // SAFETY: source/destination ranges were validated by the escape parse and pointer-range checks above; the copy length is the validated payload size
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(ea as *const u8, entry.as_mut_ptr(), 28);
-                    }
-                    let dom = u32_at(&entry, 4).unwrap_or(0);
-                    let freq_khz: u32 = match dom {
-                        0x0000_0020 | 0x0000_0040 => 14_000_000,
-                        0x0000_0001 | 0x0000_0080 | 0x0001_0000 => 2_407_000,
-                        _ => 1_500_000,
-                    };
-                    entry[8..12].copy_from_slice(&freq_khz.to_le_bytes());
-                    entry[12..16].copy_from_slice(&freq_khz.to_le_bytes());
-                    // SAFETY: source/destination ranges were validated by the escape parse and pointer-range checks above; the copy length is the validated payload size
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(entry.as_ptr(), ea as *mut u8, 28);
-                    }
-                }
-                buf[status_off..status_off + 4].copy_from_slice(&0u32.to_le_bytes());
-                buf[0x2c..0x30].copy_from_slice(&0u32.to_le_bytes());
-                return NtStatus::SUCCESS.raw();
             }
         }
     }

@@ -153,12 +153,6 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_escape",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_get_node_metadata",
       "kind": "missing_irql_doc"
     },

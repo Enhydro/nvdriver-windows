@@ -198,6 +198,42 @@ fn source_classifier_rejects_synthetic_mutants() {
 }
 
 #[test]
+fn kmd_escape_refuses_clk_get_info_without_fabricated_table() {
+    // T4-refuse (`docs/TELEMETRY_NVML_KERNEL_WIRING_SPEC.md` §6/T4):
+    // the KMD escape handler must classify CLK_GET_INFO through the pure
+    // `is_clk_get_info_escape` predicate, return STATUS_NOT_SUPPORTED
+    // before any marshaling/write (caller buffer untouched), and carry
+    // no hard-coded clock-domain table.
+    let escape = source_section(
+        DXGK,
+        "unsafe extern \"system\" fn dxgk_ddi_escape(",
+        "unsafe extern \"system\" fn dxgk_ddi_interrupt_routine(",
+    );
+    let refuse_at = escape
+        .find("nv_win_abi::escape_params::is_clk_get_info_escape(buf)")
+        .expect("T4 CLK refusal predicate call missing");
+    let head = &escape[refuse_at..];
+    let return_at = head
+        .find("return NtStatus::NOT_SUPPORTED.raw();")
+        .expect("T4 CLK refusal must return STATUS_NOT_SUPPORTED");
+    let branch = &head[..return_at];
+    assert!(
+        !branch.contains("copy_nonoverlapping") && !branch.contains("copy_from_slice"),
+        "T4 CLK refusal must not touch the caller buffer"
+    );
+    for fabricated in ["14_000_000", "2_407_000", "1_500_000", "0x2080_1002"] {
+        assert!(
+            !escape.contains(fabricated),
+            "fabricated CLK escape constant survived: {fabricated}"
+        );
+    }
+    assert!(
+        !escape.contains("esc_cmd == 0x2080_1002"),
+        "fabricated CLK escape branch survived"
+    );
+}
+
+#[test]
 fn node_runtime_fields_remain_zero_until_scheduler_accounting_exists() {
     let node = source_section(
         DXGK,

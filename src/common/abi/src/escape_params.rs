@@ -163,6 +163,29 @@ pub fn parse_clk_get_info_params(params: &[u8]) -> Option<PointerListParams> {
     )
 }
 
+/// `NV2080_CTRL_CMD_CLK_GET_INFO` (`0x2080_1002`).
+pub const CMD_CLK_GET_INFO: u32 = 0x2080_1002;
+
+/// Returns true when `buf` is an NVIDIA `NvlEscapeHeader` packet carrying
+/// `NV2080_CTRL_CMD_CLK_GET_INFO` under `RM_CONTROL` (`0x0500_0024`) or
+/// `RM_CONTROL_INLINE` (`0x0500_002b`).
+///
+/// The pointer-bearing CLK reply has no validated live-forward shape yet,
+/// so the KMD escape DDI uses this read-only predicate to refuse the
+/// control fail-closed before any marshaling or write (caller buffer
+/// untouched, telemetry spec §6/T4). Total on arbitrary bytes.
+pub fn is_clk_get_info_escape(buf: &[u8]) -> bool {
+    if buf.len() < 0x3c || u32_at(buf, 0).unwrap_or(0) != crate::wddm::NVL_ESC_SIGNATURE {
+        return false;
+    }
+    let eid = u32_at(buf, 0x10).unwrap_or(0);
+    let cmd = u32_at(buf, 0x38).unwrap_or(0);
+    matches!(
+        eid,
+        crate::wddm::esc_id::RM_CONTROL | crate::wddm::esc_id::RM_CONTROL_INLINE
+    ) && cmd == CMD_CLK_GET_INFO
+}
+
 /// `NV2080_CTRL_BUS_GET_INFO_V2_PARAMS` size: 4-byte list size plus
 /// 52 8-byte `(index, value)` entries = 420 bytes (`0x1a4`).
 pub const BUS_GET_INFO_V2_SIZE: usize = 4 + 52 * 8;
