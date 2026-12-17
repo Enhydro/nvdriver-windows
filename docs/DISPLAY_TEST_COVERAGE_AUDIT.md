@@ -12,13 +12,13 @@ from test code (`tests.rs` companions, `src/nvidia/tests/**`, or
 `#[cfg(test)]` spans). Coverage is call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 822 pub fns in 58 files, 822 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
+Totals: 821 pub fns in 59 files, 821 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
 | `src/nvidia/src/gpu/display/child_model.rs` | 8 | 8 | - |
 | `src/nvidia/src/gpu/display/color_cursor_model.rs` | 27 | 27 | - |
-| `src/nvidia/src/gpu/display/custom_timing_model.rs` | 3 | 3 | - |
+| `src/nvidia/src/gpu/display/custom_timing_model.rs` | 2 | 2 | - |
 | `src/nvidia/src/gpu/display/dcb.rs` | 6 | 6 | - |
 | `src/nvidia/src/gpu/display/dp_aux.rs` | 4 | 4 | - |
 | `src/nvidia/src/gpu/display/dp_aux_train.rs` | 14 | 14 | - |
@@ -73,7 +73,8 @@ Totals: 822 pub fns in 58 files, 822 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/vblank_notify_model.rs` | 43 | 43 | - |
 | `src/nvidia/src/gpu/display/vidpn_model.rs` | 8 | 8 | - |
 | `src/nvidia/src/gpu/display/vrr_gsync.rs` | 5 | 5 | - |
-| `src/nvidia/src/gpu/display/vrr_range_model.rs` | 2 | 2 | - |
+| `src/nvidia/src/gpu/display/vrr_range_model.rs` | 1 | 1 | - |
+| `src/nvidia/src/gpu/display/vrr_range_model/types.rs` | 1 | 1 | - |
 
 ## Uncovered pub fns (baseline)
 
