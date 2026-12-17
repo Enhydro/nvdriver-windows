@@ -22,7 +22,7 @@ Sources used: `AGENTS.md`, `CLAUDE.md`, `docs/INSTALL.md`,
 
 | Mode | What the Windows PC is | Hardware/VM evidence possible | Repo support |
 |---|---|---|---|
-| **A. Build/review host only** | Windows PC runs git, rustup/cargo, PowerShell gates, docs, review. No passthrough GPU, no test VM on that PC. | Offline only: `[V]` gates (`cargo test`, PE hygiene). Tag any result `[V]`/`[A]` — never `[VM]`/`[H]`. | **Supported as-is.** `tools/validate_all.ps1` is a Windows PowerShell gate (`AGENTS.md:166`). Handoff README:16 says a Windows instance "can review/plan/verify host-independent things (git bundle, cargo tests on Windows, docs)". |
+| **A. Build/review host only** | Windows PC runs git, rustup/cargo, PowerShell gates, docs, review. No passthrough GPU, no test VM on that PC. | Offline only: `[V]` gates (`cargo test`, PE hygiene). Tag any result `[V]`/`[A]` — never `[VM]`/`[H]`. | **Supported as-is.** `tools/validate_all.ps1` is a Windows PowerShell gate (`AGENTS.md:194`). Handoff README:16 says a Windows instance "can review/plan/verify host-independent things (git bundle, cargo tests on Windows, docs)". |
 | **B. Hyper-V DDA lab host** | Windows Hyper-V host assigns a physical GPU to a Windows guest via Discrete Device Assignment (DDA), guest loads test-signed `nvdriver_wddm.sys`. | Would be `[VM]` for the guest — **only if actually run and recorded**. | **OPEN / unproven in this repo.** Hyper-V DDA is *named* as an alternative (`AGENTS.md:138,192`; `docs/GPU_BRINGUP_GUIDE.md:14,24-26`) but there is **no DDA script, device-path procedure, or recorded DDA run** in the repo. See §4.2. |
 
 The current Linux-host setup (QEMU/KVM + `vfio-pci` + two Windows VMs) does
@@ -85,7 +85,7 @@ From the repo root on the Windows PC (clean tree first — see §8 checklist):
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\validate_all.ps1
 ```
 
-This is the exact form mandated by `AGENTS.md:166`. The script
+This is the exact form mandated by `AGENTS.md:194`. The script
 (`tools/validate_all.ps1`) runs seven steps and throws on the first
 non-zero exit:
 

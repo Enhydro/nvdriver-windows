@@ -118,9 +118,28 @@ flowchart TD
 
 ---
 
+## Build & Test (Offline)
+
+Prerequisites (Windows `x86_64`, Visual Studio 2022 Build Tools, Windows SDK/WDK, LLVM, `rustup` MSVC toolchain, Python as `python` on PATH) are listed in [docs/INSTALL.md](docs/INSTALL.md) §1 and verified in [docs/WINDOWS_HOST_RESUME_GUIDE.md](docs/WINDOWS_HOST_RESUME_GUIDE.md) §2. From the repo root, build the WDDM miniport (`target\wddm\nvdriver_wddm.sys`):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_sys.ps1
+```
+
+Run the full offline gate (formatting, `clippy -D warnings`, workspace tests, INF lint, `.sys` build, and PE hygiene gate):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\validate_all.ps1
+```
+
+Change core behavior in `src/nvidia/` (`nv-win-core`, OS-agnostic GPU hardware core), wire/WDDM ABI codecs in `src/common/abi/` (`nv-win-abi`), and Windows KMD DDI handlers in `kernel-wddm/`; see the layout map in [AGENTS.md](AGENTS.md).
+
+---
+
 ## Documentation
 
 - [docs/INSTALL.md](docs/INSTALL.md): Planned Windows WDK / `cargo-wdk` build prerequisites, test-VM setup, and safe rollback to stock `nvlddmkm.sys`.
+- [docs/WINDOWS_HOST_RESUME_GUIDE.md](docs/WINDOWS_HOST_RESUME_GUIDE.md): Resuming on a Windows PC — verified prerequisites, the `tools/validate_all.ps1` gate, VFIO-to-Windows-host mapping, safety rules, and copy checklist. Static guide `[A]`, not GPU/VM-verified.
 - [docs/PARITY_AND_UNLOCKS.md](docs/PARITY_AND_UNLOCKS.md): Full 43-chip + Rubin architecture table, Windows verification status, and target unlocked hardware capabilities.
 - [docs/GPU_BRINGUP_GUIDE.md](docs/GPU_BRINGUP_GUIDE.md): Safe Windows GPU bring-up via disposable VFIO Windows VMs, KDNET WinDbg debugging, and crash dump capture.
 - [docs/WDK_COMPAT.md](docs/WDK_COMPAT.md): Windows 10/11 WDDM & WDK (`windows-drivers-rs`) compatibility rules and IRQL constraints.

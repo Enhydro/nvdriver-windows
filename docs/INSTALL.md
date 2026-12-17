@@ -13,18 +13,24 @@ This guide documents the planned developer prerequisites, build toolchain, test-
 - **Visual Studio 2022 Build Tools** (Desktop development with C++ linker/SDK tools required by the WDK)
 - **Windows Driver Kit (WDK)** matching your target Windows SDK (e.g., `10.0.26100`)
 - **LLVM / Clang** (required by `bindgen` inside `windows-drivers-rs`)
-- **Rust toolchain** (`rustup`, MSVC target `x86_64-pc-windows-msvc`) + **`cargo-wdk`**
+- **Rust toolchain** (`rustup`, MSVC target `x86_64-pc-windows-msvc`) + **`cargo-wdk`** (planned; the current gate builds with plain `cargo build` via `tools/build_sys.ps1` — see [WINDOWS_HOST_RESUME_GUIDE.md](WINDOWS_HOST_RESUME_GUIDE.md) §2)
 
 ---
 
 ## 2. Offline Verification (Safe on Any Machine)
 
-Once the Cargo workspace is initialized in Phase 1, all host checks run completely offline without Administrator privileges or loading a kernel driver:
+All host checks run completely offline without Administrator privileges or loading a kernel driver:
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+```
+
+The one-command gate runs the checks above plus the kernel-crate format check, INF lint, the `.sys` build (`tools/build_sys.ps1`), and the PE hygiene gate:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\validate_all.ps1
 ```
 
 ---
@@ -38,7 +44,7 @@ Never install early-bring-up kernel drivers on a primary machine. Use a disposab
    bcdedit /set testsigning on
    bcdedit /debug on
    ```
-2. Build the test-signed WDDM driver package (`nvdriver_wddm.sys`, `nvdriver_wddm.inf`, `nvdriver_wddm.cat`) via `cargo-wdk`.
+2. Build the WDDM driver (`nvdriver_wddm.sys`) via `tools/build_sys.ps1` (plain `cargo build --release` on `kernel-wddm`; `cargo-wdk` is documented-planned and not invoked by the current gate), then stage and test-sign the package (`nvdriver_wddm.inf`, `nvdriver_wddm.cat`) via `tools/package_driver.ps1 -Sign` (see [WINDOWS_HOST_RESUME_GUIDE.md](WINDOWS_HOST_RESUME_GUIDE.md) §3.1).
 3. Install the test certificate into the VM's Local Machine `Trusted Root Certification Authorities` and `Trusted Publishers` stores.
 4. Install via `pnputil`:
    ```powershell
