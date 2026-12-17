@@ -1,0 +1,5 @@
+# K3-style kernel-seat mutant: QueueDpc-before-TRUE dropped has no host
+# oracle (docs/FUZZ_SUITE.md "Mutation-round survivors without a host oracle").
+# The nearest owning model suite stays GREEN -> harness reports SURVIVOR.
+suite=cargo test -p nv-win-core --test fuzz_vblank_chain
+expect=SURVIVOR

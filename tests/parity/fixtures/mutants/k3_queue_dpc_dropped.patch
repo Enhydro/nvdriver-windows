@@ -1,0 +1,11 @@
+diff --git a/kernel-wddm/src/vblank_chain.rs b/kernel-wddm/src/vblank_chain.rs
+--- a/kernel-wddm/src/vblank_chain.rs
++++ b/kernel-wddm/src/vblank_chain.rs
+@@ -607,7 +607,6 @@
+     }
+     // C-2: the DPC is queued before TRUE, even when nothing was admitted
+     // (the dismissed interrupt still owes the DPC its counters).
+-    queue_dpc_at_dirql(iface);
+     1
+ }
+ 

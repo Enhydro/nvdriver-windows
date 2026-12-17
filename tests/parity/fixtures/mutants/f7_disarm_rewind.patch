@@ -1,0 +1,12 @@
+diff --git a/src/nvidia/src/gpu/display/vblank_notify_model.rs b/src/nvidia/src/gpu/display/vblank_notify_model.rs
+--- a/src/nvidia/src/gpu/display/vblank_notify_model.rs
++++ b/src/nvidia/src/gpu/display/vblank_notify_model.rs
+@@ -454,6 +454,7 @@
+         // The raster anchor belongs to the armed head's retraces; a
+         // re-armed head re-anchors on its first accepted retrace.
+         // The completed fence deliberately survives (never backwards).
+         self.last_hw_ts_ns = None;
++        self.completed_present_id = 0;
+     }
+ 
+     pub fn source(&self) -> VblankSource {
