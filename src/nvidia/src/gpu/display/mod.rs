@@ -31,6 +31,7 @@ pub mod evo_window;
 pub mod first_modeset_model;
 pub mod flip_chain_model;
 pub mod flip_completion_model;
+pub mod gamma_csc_model;
 pub mod gate5_aux_read;
 pub mod gate5_budget_fit;
 pub mod gate5_inputs;
