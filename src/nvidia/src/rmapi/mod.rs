@@ -1887,6 +1887,141 @@ pub fn fill_node_metadata(node_ordinal: u32, out: &mut [u8]) -> Result<(), NvSta
     Ok(())
 }
 
+/// Derived x64 `DXGK_DRIVERCAPS` offset of `InterruptMessageNumber` (UINT).
+/// `[A]` public `d3dkmddi.h` member order, anchored after the repo-verified
+/// `PointerCaps` write at `+0x020` (`fill_driver_caps_baseline`). Spec
+/// `docs/COMPUTE_ONLY_AND_VIRT_SPEC.md` OPEN-3 pending a WDK-header record-layout dump.
+pub const DXGK_DRIVERCAPS_INTERRUPT_MESSAGE_NUMBER_OFFSET: usize = 0x024;
+/// Derived x64 `DXGK_DRIVERCAPS` offset of `SupportPerEngineTDR` (BOOLEAN).
+/// `[A]` OPEN-3: after the repo-verified `SupportNonVGA` byte at `+0x218`
+/// (`SupportSmoothRotation +0x219`, `SupportPerEngineTDR +0x21A`).
+pub const DXGK_DRIVERCAPS_SUPPORT_PER_ENGINE_TDR_OFFSET: usize = 0x21a;
+/// Derived x64 `DXGK_DRIVERCAPS` offset of `MiscCaps.Value` (UINT).
+/// `[A]` OPEN-3: after the repo-verified `SupportSurpriseRemoval` byte at
+/// `+0x238`, tail fields, and `MaxQueuedMultiPlaneOverlayFlipVSync` at `+0x23c`.
+pub const DXGK_DRIVERCAPS_MISC_CAPS_OFFSET: usize = 0x240;
+
+/// `MiscCaps.ComputeOnly` is bit 3 of `MiscCaps.Value` (public
+/// `DXGK_DRIVERCAPS` definition; WDDM 2.6 / Windows 10 1901+).
+pub const DXGK_MISC_CAPS_COMPUTE_ONLY: u32 = 1 << 3;
+/// Minimum buffer accepted by `fill_driver_caps_compute_only`: through
+/// `MiscCaps.Value` (`+0x240..+0x244`), so the mandatory ComputeOnly bit
+/// is always written; full WDK 10.0.26100.0 buffers are `0x250` B.
+pub const DXGK_DRIVERCAPS_COMPUTE_ONLY_MIN_LEN: usize = DXGK_DRIVERCAPS_MISC_CAPS_OFFSET + 4;
+
+// Public `DXGK_DRIVERCAPS` prefix projection through `InterruptMessageNumber`
+// (field order/types from the Learn d3dkmddi.h syntax block; x64 C layout).
+#[allow(dead_code)]
+#[repr(C)]
+struct DxgkDriverCapsPrefixLayout {
+    highest_acceptable_address: u64,
+    max_allocation_list_slot_id: u32,
+    aperture_segment_commit_limit: u64,
+    max_pointer_width: u32,
+    max_pointer_height: u32,
+    pointer_caps: u32,
+    interrupt_message_number: u32,
+}
+
+// Tail projection from the repo-verified `SupportNonVGA +0x218` anchor
+// through `MiscCaps.Value` using the public field order/types. The prefix
+// before `SupportNonVGA` is opaque here (deprecated fields, OPEN-3).
+#[allow(dead_code)]
+#[repr(C)]
+struct DxgkDriverCapsTailLayout {
+    _before_support_non_vga: [u8; 0x218],
+    support_non_vga: u8,
+    support_smooth_rotation: u8,
+    support_per_engine_tdr: u8,
+    support_direct_flip: u8,
+    support_multi_plane_overlay: u8,
+    support_runtime_power_management: u8,
+    support_surprise_removal_in_hibernation: u8,
+    hybrid_discrete: u8,
+    max_overlay_planes: u32,
+    hybrid_integrated: u8,
+    internal_gpu_virtual_address_range_start: u64,
+    internal_gpu_virtual_address_range_end: u64,
+    support_surprise_removal: u8,
+    support_multi_plane_overlay_immediate_flip: u8,
+    cursor_scaled_with_multi_plane_overlay_plane0: u8,
+    hybrid_acpi_chaining_required: u8,
+    max_queued_multi_plane_overlay_flip_vsync: u32,
+    misc_caps: u32,
+}
+
+// Remaining caps-offset pins for the compute-only writer (spec step 1):
+// offset_of! assertions over the public field order, plus bounds/order
+// checks against the minimum buffer and baseline-written fields.
+const _: () = assert!(
+    core::mem::offset_of!(DxgkDriverCapsPrefixLayout, interrupt_message_number)
+        == DXGK_DRIVERCAPS_INTERRUPT_MESSAGE_NUMBER_OFFSET
+);
+const _: () = assert!(DXGK_DRIVERCAPS_INTERRUPT_MESSAGE_NUMBER_OFFSET == 0x024);
+const _: () = assert!(DXGK_DRIVERCAPS_INTERRUPT_MESSAGE_NUMBER_OFFSET + 4 <= 0x040);
+const _: () = assert!(core::mem::offset_of!(DxgkDriverCapsTailLayout, support_non_vga) == 0x218);
+const _: () =
+    assert!(core::mem::offset_of!(DxgkDriverCapsTailLayout, support_surprise_removal) == 0x238);
+const _: () = assert!(
+    core::mem::offset_of!(DxgkDriverCapsTailLayout, support_per_engine_tdr)
+        == DXGK_DRIVERCAPS_SUPPORT_PER_ENGINE_TDR_OFFSET
+);
+const _: () = assert!(DXGK_DRIVERCAPS_SUPPORT_PER_ENGINE_TDR_OFFSET == 0x21a);
+const _: () = assert!(DXGK_DRIVERCAPS_SUPPORT_PER_ENGINE_TDR_OFFSET < 0x220);
+const _: () = assert!(
+    core::mem::offset_of!(DxgkDriverCapsTailLayout, misc_caps) == DXGK_DRIVERCAPS_MISC_CAPS_OFFSET
+);
+const _: () = assert!(DXGK_DRIVERCAPS_MISC_CAPS_OFFSET == 0x240);
+const _: () = assert!(DXGK_DRIVERCAPS_MISC_CAPS_OFFSET + 4 == DXGK_DRIVERCAPS_COMPUTE_ONLY_MIN_LEN);
+
+/// Populates a pure, unwired MCDM compute-only `DXGK_DRIVERCAPS` profile
+/// per `docs/COMPUTE_ONLY_AND_VIRT_SPEC.md` sections 1.1 and 3 step 2.
+/// No caller in `kernel-wddm`; the full-graphics baseline and INF are
+/// untouched. Must-set fields (MCDM guidelines): heads/address and
+/// `SchedulingCaps` `0x45` (`MultiEngineAware | PreemptionAware |
+/// LowIrqlPreemptCommand`; `VSyncPowerSaveAware=0`, `NoDmaPatching=0`),
+/// `MemoryManagementCaps` `0x60` (`VirtualAddressingSupported |
+/// GpuMmuSupported`; `DedicatedPagingEngine=0`, unlike baseline `0x62`),
+/// `GpuEngineTopology` (`PagingNode=2`, 6 processing nodes),
+/// `WDDMVersion=0x2600`, preemption 100/100, `SupportPerEngineTDR=1`
+/// (`+0x21a`), and `MiscCaps.ComputeOnly` bit 3 (`+0x240`). Every MCDM
+/// must-zero field is left zero by the initial `fill(0)`: in particular
+/// `MaxAllocationListSlotId`, `ApertureSegmentCommitLimit`, pointer
+/// caps/geometry, swizzling/overlay/flip/gamma/colorimetry/presentation
+/// caps, `SupportNonVGA`, `SupportSmoothRotation`, `SupportDirectFlip`,
+/// `SupportMultiPlaneOverlay*`, `MaxOverlayPlanes`,
+/// `CursorScaledWithMultiPlaneOverlayPlane0`,
+/// `HybridAcpiChainingRequired`, `MaxQueuedMultiPlaneOverlayFlipVSync`,
+/// `MiscCaps.SupportContextlessPresent`, `MiscCaps.Detachable`, and
+/// `MiscCaps.VirtualGpuOnly`. `InterruptMessageNumber` stays 0 for the
+/// INF's single MSI message (`MessageNumberLimit=1`; OPEN-6).
+pub fn fill_driver_caps_compute_only(out: &mut [u8]) -> Result<(), NvStatus> {
+    if out.len() < DXGK_DRIVERCAPS_COMPUTE_ONLY_MIN_LEN {
+        return Err(NvStatus::INVALID_ARGUMENT);
+    }
+    out.fill(0);
+    // +0x000: HighestAcceptableAddress (48-bit positive physical address ceiling)
+    out[0x000..0x008].copy_from_slice(&0x0000_FFFF_FFFF_FFFFu64.to_le_bytes());
+    // +0x040: SchedulingCaps = MultiEngineAware(0) | PreemptionAware(2) | LowIrqlPreemptCommand(6)
+    out[0x040..0x044].copy_from_slice(&0x45u32.to_le_bytes());
+    // +0x044: MemoryManagementCaps = VirtualAddressingSupported(5) | GpuMmuSupported(6)
+    out[0x044..0x048].copy_from_slice(&0x60u32.to_le_bytes());
+    // +0x048: PagingNode = 2; +0x04c: NbAsymetricProcessingNodes = 6
+    out[0x048..0x04C].copy_from_slice(&2u32.to_le_bytes());
+    out[0x04C..0x050].copy_from_slice(&6u32.to_le_bytes());
+    // +0x150: WDDMVersion = DXGKDDI_WDDMv2_6
+    out[0x150..0x154].copy_from_slice(&0x2600u32.to_le_bytes());
+    // +0x210/+0x214: Graphics/ComputePreemptionGranularity = DMA_BUFFER_BOUNDARY (100)
+    out[0x210..0x214].copy_from_slice(&100u32.to_le_bytes());
+    out[0x214..0x218].copy_from_slice(&100u32.to_le_bytes());
+    // +0x21a: SupportPerEngineTDR = TRUE (MCDM must-set)
+    out[DXGK_DRIVERCAPS_SUPPORT_PER_ENGINE_TDR_OFFSET] = 1;
+    // +0x240: MiscCaps.Value = ComputeOnly only (bit 3)
+    out[DXGK_DRIVERCAPS_MISC_CAPS_OFFSET..DXGK_DRIVERCAPS_COMPUTE_ONLY_MIN_LEN]
+        .copy_from_slice(&DXGK_MISC_CAPS_COMPUTE_ONLY.to_le_bytes());
+    Ok(())
+}
+
 /// Populates exact x64 WDK `DXGK_DRIVERCAPS` (`DXGKQAITYPE_DRIVERCAPS = 1`, `0x23c..0x250` B).
 /// Offsets compiler-verified against WDK `10.0.28000.0\shared\d3dkmddi.h`.
 pub fn fill_driver_caps_baseline(out: &mut [u8]) -> Result<(), NvStatus> {
@@ -3597,6 +3732,105 @@ mod tests {
                 assert_eq!(byte, 0, "driver caps byte {i:#x} must stay zero (C1)");
             }
         }
+    }
+
+    // --- COMPUTE_ONLY_AND_VIRT_SPEC §3 steps 1-2 [A]/[V].
+    // Step 1: pin the three unwritten DXGK_DRIVERCAPS offsets derived in
+    // OPEN-3 from the public struct member order and repo-verified anchors
+    // (`PointerCaps +0x020`, `SupportNonVGA +0x218`,
+    // `SupportSurpriseRemoval +0x238`). Step 2: pure unwired MCDM caps
+    // writer; baseline/INF untouched.
+
+    #[test]
+    fn driver_caps_remaining_offsets_pinned() {
+        assert_eq!(DXGK_DRIVERCAPS_INTERRUPT_MESSAGE_NUMBER_OFFSET, 0x024);
+        assert_eq!(DXGK_DRIVERCAPS_SUPPORT_PER_ENGINE_TDR_OFFSET, 0x21a);
+        assert_eq!(DXGK_DRIVERCAPS_MISC_CAPS_OFFSET, 0x240);
+        assert_eq!(DXGK_DRIVERCAPS_COMPUTE_ONLY_MIN_LEN, 0x244);
+        let mut caps = [0xffu8; 0x250];
+        fill_driver_caps_baseline(&mut caps).unwrap();
+        let at32 = |off: usize| u32::from_le_bytes(caps[off..off + 4].try_into().unwrap());
+        assert_eq!(at32(DXGK_DRIVERCAPS_INTERRUPT_MESSAGE_NUMBER_OFFSET), 0);
+        assert_eq!(caps[DXGK_DRIVERCAPS_SUPPORT_PER_ENGINE_TDR_OFFSET], 0);
+        assert_eq!(at32(DXGK_DRIVERCAPS_MISC_CAPS_OFFSET), 0);
+    }
+
+    #[test]
+    fn compute_only_caps_must_set_fields() {
+        let mut caps = [0xffu8; 0x250];
+        fill_driver_caps_compute_only(&mut caps).unwrap();
+        let at32 = |off: usize| u32::from_le_bytes(caps[off..off + 4].try_into().unwrap());
+        let at64 = |off: usize| u64::from_le_bytes(caps[off..off + 8].try_into().unwrap());
+        assert_eq!(at64(0x000), 0x0000_FFFF_FFFF_FFFF); // HighestAcceptableAddress
+        assert_eq!(at32(0x024), 0); // InterruptMessageNumber (single MSI message)
+        assert_eq!(at32(0x040), 0x45); // MultiEngineAware|PreemptionAware|LowIrqlPreemptCommand
+        assert_eq!(at32(0x044), 0x60); // VirtualAddressingSupported|GpuMmuSupported
+        assert_eq!(at32(0x048), 2); // PagingNode
+        assert_eq!(at32(0x04c), 6); // NbAsymmetricProcessingNodes
+        assert_eq!(at32(0x150), 0x2600); // WDDMVersion >= WDDM 2.6
+        assert_eq!(at32(0x210), 100); // GraphicsPreemptionGranularity
+        assert_eq!(at32(0x214), 100); // ComputePreemptionGranularity
+        assert_eq!(caps[0x21a], 1); // SupportPerEngineTDR = TRUE
+        assert_eq!(at32(0x240), 0x8); // MiscCaps.ComputeOnly (bit 3) only
+        assert_eq!(at32(0x240) & DXGK_MISC_CAPS_COMPUTE_ONLY, 0x8);
+        assert_eq!(at32(0x240) & !DXGK_MISC_CAPS_COMPUTE_ONLY, 0);
+    }
+
+    #[test]
+    fn compute_only_caps_must_zero_fields() {
+        let mut caps = [0xffu8; 0x250];
+        fill_driver_caps_compute_only(&mut caps).unwrap();
+        let at32 = |off: usize| u32::from_le_bytes(caps[off..off + 4].try_into().unwrap());
+        let at64 = |off: usize| u64::from_le_bytes(caps[off..off + 8].try_into().unwrap());
+        // UINT / bitfield must-zero members from §1.1.
+        for off in [
+            0x008usize, 0x010, 0x014, 0x018, 0x01c, 0x020, 0x028, 0x02c, 0x030, 0x034, 0x038,
+            0x03c, 0x220, 0x23c, 0x244,
+        ] {
+            assert_eq!(at32(off), 0, "must-zero UINT at +{off:#x}");
+        }
+        assert_eq!(at64(0x010), 0, "ApertureSegmentCommitLimit");
+        assert_eq!(at64(0x228), 0, "InternalGpuVirtualAddressRangeStart");
+        assert_eq!(at64(0x230), 0, "InternalGpuVirtualAddressRangeEnd");
+        // BOOLEAN must-zero members from §1.1.
+        for off in [
+            0x218usize, 0x219, 0x21b, 0x21c, 0x21d, 0x21e, 0x21f, 0x224, 0x238, 0x239, 0x23a, 0x23b,
+        ] {
+            assert_eq!(caps[off], 0, "must-zero BOOLEAN at +{off:#x}");
+        }
+        // Whole-buffer sweep: only the must-set ranges are non-zero.
+        let written = |i: usize| {
+            (0x000..0x008).contains(&i)
+                || (0x040..0x050).contains(&i)
+                || (0x150..0x154).contains(&i)
+                || (0x210..0x218).contains(&i)
+                || i == 0x21a
+                || (0x240..0x244).contains(&i)
+        };
+        for (i, &byte) in caps.iter().enumerate() {
+            if !written(i) {
+                assert_eq!(byte, 0, "compute-only caps byte {i:#x} must stay zero");
+            }
+        }
+    }
+
+    #[test]
+    fn compute_only_caps_minimum_buffer_requires_misc_caps() {
+        for len in [0usize, 0x154, 0x217, 0x21a, 0x23f, 0x243] {
+            let mut caps = vec![0xffu8; len];
+            assert_eq!(
+                fill_driver_caps_compute_only(&mut caps),
+                Err(NvStatus::INVALID_ARGUMENT),
+                "len {len:#x}"
+            );
+        }
+        let mut caps = [0xffu8; DXGK_DRIVERCAPS_COMPUTE_ONLY_MIN_LEN];
+        fill_driver_caps_compute_only(&mut caps).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(caps[0x240..0x244].try_into().unwrap()),
+            DXGK_MISC_CAPS_COMPUTE_ONLY
+        );
+        assert_eq!(caps[0x21a], 1);
     }
 
     // --- R1 caps pins [V] (docs/DX12_WDDM2_KERNEL_CONTRACT_SPEC.md §6.2/§7-R1
