@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
+Totals: 62 models — WIRED 3, PARTIAL 25, UNWIRED 34.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -38,6 +38,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 | `first_workload_model` | `gpu::first_workload_model` | UNWIRED | 43 | 0% | 0 |
 | `flip_chain_model` | `gpu::display::flip_chain_model` | PARTIAL | 62 | 15% | 29 |
 | `flip_completion_model` | `gpu::display::flip_completion_model` | UNWIRED | 46 | 0% | 0 |
+| `frame_stats_model` | `gpu::display::frame_stats_model` | UNWIRED | 9 | 0% | 0 |
 | `gate5_rm_sequence_model` | `gpu::display::gate5_rm_sequence_model` | PARTIAL | 142 | 4% | 18 |
 | `gate5_rollback_model` | `gpu::display::gate5_rollback_model` | UNWIRED | 61 | 0% | 0 |
 | `gmmu_ga10x` | `gpu::gmmu_ga10x` | PARTIAL | 124 | 1% | 1 |
@@ -360,6 +361,13 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 
 - Source: `src/nvidia/src/gpu/display/flip_completion_model.rs` (`gpu::display::flip_completion_model`)
 - Public surface: 46 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
+## `frame_stats_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/frame_stats_model.rs` (`gpu::display::frame_stats_model`)
+- Public surface: 9 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 

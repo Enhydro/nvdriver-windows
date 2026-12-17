@@ -9474,6 +9474,173 @@ fn fuzz_gate6_multi_surface_lifecycle() {
     assert!(!first.is_empty());
 }
 
+/// Seeded differential/fuzz for `frame_stats_model` (`[V]` offline
+/// only): random monotonic counter advances, epoch changes, non-monotonic
+/// samples, and UINT-boundary crossings. Every accepted snapshot must
+/// obey the public DXGI contract encoded by an independent oracle:
+/// `SyncGPUTime == 0`; first read is disjoint; same-epoch non-decreasing
+/// inputs accept, with disjoint only on a 32-bit wrap; backwards
+/// same-epoch inputs are refused and leave state unchanged; identical
+/// input is idempotent; replay is deterministic.
+#[test]
+fn fuzz_frame_stats_model_contract_and_replay() {
+    use nv_win_core::gpu::display::frame_stats_model::{
+        FrameStatsError, FrameStatsInput, FrameStatsModel,
+    };
+
+    let run_once = |seed: u64| -> Vec<u32> {
+        let mut rng = XorShift::new(seed);
+        let mut model = FrameStatsModel::new();
+        let mut epoch = 1u64;
+        let mut present = 0u64;
+        let mut present_refresh = 0u64;
+        let mut sync_refresh = 0u64;
+        let mut qpc = 100u64;
+        let mut last: Option<FrameStatsInput> = None;
+        let mut log = Vec::new();
+
+        for _ in 0..256 {
+            let mut next = FrameStatsInput {
+                mode_epoch: epoch,
+                present_count: present,
+                present_refresh_count: present_refresh,
+                sync_refresh_count: sync_refresh,
+                sync_qpc_time: qpc,
+            };
+            match rng.below(10) {
+                0 => {
+                    epoch += 1;
+                    present = rng.next_u64() & 0xFF;
+                    present_refresh = rng.next_u64() & 0xFF;
+                    sync_refresh = rng.next_u64() & 0xFF;
+                    qpc = rng.next_u64() & 0xFFFF;
+                    next = FrameStatsInput {
+                        mode_epoch: epoch,
+                        present_count: present,
+                        present_refresh_count: present_refresh,
+                        sync_refresh_count: sync_refresh,
+                        sync_qpc_time: qpc,
+                    };
+                }
+                1 => {
+                    // Idempotent repeat of the previous sample.
+                    if let Some(prev) = last {
+                        next = prev;
+                    }
+                }
+                2 => {
+                    // Random monotonic advance, sometimes crossing 2^32.
+                    let step = 1 + (rng.next_u64() & 0x1_0000_0FFF);
+                    present = present.saturating_add(step);
+                    present_refresh = present_refresh.saturating_add(step);
+                    sync_refresh = sync_refresh.saturating_add(step);
+                    qpc = qpc.saturating_add(rng.next_u64() & 0xFFFF);
+                    next = FrameStatsInput {
+                        mode_epoch: epoch,
+                        present_count: present,
+                        present_refresh_count: present_refresh,
+                        sync_refresh_count: sync_refresh,
+                        sync_qpc_time: qpc,
+                    };
+                }
+                3 => {
+                    // Force a non-monotonic sample within the same epoch.
+                    next = FrameStatsInput {
+                        mode_epoch: next.mode_epoch,
+                        present_count: next.present_count.saturating_sub(1),
+                        ..next
+                    };
+                }
+                4 if present < 4_294_967_300 => {
+                    // Land just before / across u32::MAX.
+                    present = u64::from(u32::MAX) - 1;
+                    present_refresh = present;
+                    sync_refresh = present;
+                    next = FrameStatsInput {
+                        mode_epoch: epoch,
+                        present_count: present,
+                        present_refresh_count: present_refresh,
+                        sync_refresh_count: sync_refresh,
+                        sync_qpc_time: qpc,
+                    };
+                }
+                _ => {
+                    next = FrameStatsInput {
+                        mode_epoch: epoch,
+                        present_count: present,
+                        present_refresh_count: present_refresh,
+                        sync_refresh_count: sync_refresh,
+                        sync_qpc_time: qpc,
+                    };
+                }
+            }
+
+            let before = model;
+            let res = model.snapshot(next);
+            match res {
+                Ok(snap) => {
+                    assert_eq!(snap.stats.sync_gpu_time, 0);
+                    assert_eq!(snap.stats.present_count, next.present_count as u32);
+                    assert_eq!(
+                        snap.stats.present_refresh_count,
+                        next.present_refresh_count as u32
+                    );
+                    assert_eq!(
+                        snap.stats.sync_refresh_count,
+                        next.sync_refresh_count as u32
+                    );
+                    assert_eq!(snap.stats.sync_qpc_time, next.sync_qpc_time);
+                    let expected_disjoint = match last {
+                        None => true,
+                        Some(prev) => {
+                            prev.mode_epoch != next.mode_epoch
+                                || (next.present_count as u32) < (prev.present_count as u32)
+                                || (next.present_refresh_count as u32)
+                                    < (prev.present_refresh_count as u32)
+                                || (next.sync_refresh_count as u32)
+                                    < (prev.sync_refresh_count as u32)
+                        }
+                    };
+                    if let Some(prev) = last {
+                        if prev.mode_epoch == next.mode_epoch && prev == next {
+                            assert!(!snap.disjoint, "identical sample must not be disjoint");
+                        }
+                    }
+                    assert_eq!(snap.disjoint, expected_disjoint);
+                    last = Some(next);
+                    present = next.present_count;
+                    present_refresh = next.present_refresh_count;
+                    sync_refresh = next.sync_refresh_count;
+                    qpc = next.sync_qpc_time;
+                    log.push(snap.stats.present_count);
+                    log.push(u32::from(snap.disjoint));
+                }
+                Err(err) => {
+                    assert_eq!(err, FrameStatsError::NonMonotonic);
+                    let prev = last.expect("non-monotonic requires a prior sample");
+                    assert_eq!(prev.mode_epoch, next.mode_epoch);
+                    assert!(
+                        next.present_count < prev.present_count
+                            || next.present_refresh_count < prev.present_refresh_count
+                            || next.sync_refresh_count < prev.sync_refresh_count
+                            || next.sync_qpc_time < prev.sync_qpc_time
+                    );
+                    assert_eq!(model, before, "rejected sample must not mutate model");
+                    log.push(0xDEAD_BEEF);
+                }
+            }
+        }
+        log
+    };
+
+    for seed in [1u64, 0x51A7_0002, 0xF00D_BEEF, 0x1234_5678_9ABC_DEF0] {
+        let a = run_once(seed);
+        let b = run_once(seed);
+        assert_eq!(a, b, "frame_stats replay must be deterministic");
+        assert!(!a.is_empty());
+    }
+}
+
 /// R4 differential: `tdr_recovery::clamp_last_aborted_fence` against
 /// an independent wrapping-distance reference over randomized serial
 /// windows (including windows straddling the u32 wrap). Reference:
