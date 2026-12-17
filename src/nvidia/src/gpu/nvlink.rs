@@ -10,15 +10,18 @@ pub const CAPS_PARAMS_BYTES: usize = 48;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
+/// Wire version values are the sparse constants from
+/// `ctrl2080nvlink.h:145-151` (1.0=1, 2.0=2, 2.2=4, 3.0=5, 3.1=6,
+/// 4.0=7, 5.0=8); `encode_caps` writes these discriminants directly.
 pub enum NvlinkVersion {
     None = 0,
     V1_0 = 1,
     V2_0 = 2,
-    V2_2 = 3,
-    V3_0 = 4,
-    V3_1 = 5,
-    V4_0 = 6,
-    V5_0 = 7,
+    V2_2 = 4,
+    V3_0 = 5,
+    V3_1 = 6,
+    V4_0 = 7,
+    V5_0 = 8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,17 +32,32 @@ pub struct NvlinkProfile {
 }
 
 impl NvlinkProfile {
+    /// Global caps word for `version` (byte 0 feature bits, byte 1
+    /// power-state bits; `ctrl2080nvlink.h:123-136`).
+    ///
+    /// OPEN: whether VALID (byte 1, 0x10) belongs in this global
+    /// word is contradicted by the open sources — header prose says
+    /// per-link only (`ctrl2080nvlink.h:115-116`), while the open
+    /// global-caps implementation sets VALID from `bNvlinkEnabled`
+    /// (`common_nvlinkapi.c:233-238`). This keeps the implementation
+    /// behavior pending resolution; tests mask VALID out of oracle
+    /// expectations.
     pub const fn caps_tbl_for_version(version: NvlinkVersion, enabled: bool) -> u32 {
         let mut lo: u32 = match version {
             NvlinkVersion::None => return 0,
             NvlinkVersion::V1_0 => 0x0f,
             _ => 0x1f,
         };
+        // Power-state byte from the open global-caps switch
+        // (common_nvlinkapi.c: 5.0 L0+L1+L2 :156-158, 4.0 L0+L1
+        // :169-170, 3.1 :181-182 / 3.0 :193-194 / 2.2 :205-206
+        // L0+L2, 2.0 :217 / default :228 L0).
         let mut hi: u32 = match version {
             NvlinkVersion::None => 0,
-            NvlinkVersion::V1_0 | NvlinkVersion::V2_0 | NvlinkVersion::V2_2 => 0x01,
-            NvlinkVersion::V3_0 | NvlinkVersion::V3_1 | NvlinkVersion::V4_0 => 0x05,
-            NvlinkVersion::V5_0 => 0x03,
+            NvlinkVersion::V1_0 | NvlinkVersion::V2_0 => 0x01,
+            NvlinkVersion::V2_2 | NvlinkVersion::V3_0 | NvlinkVersion::V3_1 => 0x05,
+            NvlinkVersion::V4_0 => 0x03,
+            NvlinkVersion::V5_0 => 0x07,
         };
         if enabled {
             hi |= 0x10;

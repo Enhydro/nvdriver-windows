@@ -1226,11 +1226,14 @@ fn fuzz_nvlink_encode_caps_oracle() {
             NvlinkVersion::V1_0 => 0x0f,
             _ => 0x1f,
         };
+        // Power-state byte per open-gpu-kernel-modules
+        // common_nvlinkapi.c global-caps switch (see gpu/nvlink.rs).
         let mut hi: u32 = match version {
             NvlinkVersion::None => 0,
-            NvlinkVersion::V1_0 | NvlinkVersion::V2_0 | NvlinkVersion::V2_2 => 0x01,
-            NvlinkVersion::V3_0 | NvlinkVersion::V3_1 | NvlinkVersion::V4_0 => 0x05,
-            NvlinkVersion::V5_0 => 0x03,
+            NvlinkVersion::V1_0 | NvlinkVersion::V2_0 => 0x01,
+            NvlinkVersion::V2_2 | NvlinkVersion::V3_0 | NvlinkVersion::V3_1 => 0x05,
+            NvlinkVersion::V4_0 => 0x03,
+            NvlinkVersion::V5_0 => 0x07,
         };
         if enabled {
             hi |= 0x10;
