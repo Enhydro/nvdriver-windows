@@ -29,9 +29,17 @@
 use core::mem::size_of;
 use core::sync::atomic::AtomicU64;
 use nv_win_core::gpu::display::flip_chain_model::{CompletionKind, FlipChainCompletion};
+use nv_win_core::gpu::display::frame_latency_model::{
+    slot_completion_for, FrameLatencyModel, PresentAdmission,
+};
 use nv_win_core::gpu::display::frame_stats_model::{
     FrameStats, FrameStatsModel, FrameStatsSnapshot, StatsFeed,
 };
+
+/// `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` bit (`frame_latency_model`,
+/// public DXGI enum value 0x40) observed in `DXGKARG_PRESENT.Flags` for
+/// shadow latency model creation (spec §4.3, KMD shadow only).
+const WAITABLE_PRESENT_FLAG: u32 = 0x40;
 
 /// Pacing shadow seat stored inside `VblankChainState` pool storage.
 pub(crate) struct PacingSeat {
@@ -39,6 +47,16 @@ pub(crate) struct PacingSeat {
     feed: StatsFeed,
     mode_epoch: u64,
     bad_samples: u64,
+    /// Shadow waitable-swapchain accountant; `None` until the first
+    /// present carrying the waitable flag is observed.
+    latency: Option<FrameLatencyModel>,
+    /// Count of dxgkrnl presents observed (shadow only).
+    submits_seen: u64,
+    /// Last latency admission code: 0 Accepted, 1 WouldBlock,
+    /// 2 FailedHonest, 3 completion refused.
+    last_admission: u8,
+    /// Completion refusals counted (sticky shadow).
+    latency_refusals: u64,
 }
 
 impl PacingSeat {
@@ -51,6 +69,10 @@ impl PacingSeat {
             feed: StatsFeed::new(),
             mode_epoch: 0,
             bad_samples: 0,
+            latency: None,
+            submits_seen: 0,
+            last_admission: 0,
+            latency_refusals: 0,
         }
     }
 
@@ -110,13 +132,79 @@ impl PacingSeat {
         }
     }
 
+    /// Observe one `DxgkDdiPresent` call. The first call carrying the
+    /// waitable bit (0x40) creates the shadow `FrameLatencyModel`; every
+    /// call bumps `submits_seen` and feeds one shadow present offer.
+    /// No handle is created and nothing is signaled.
+    ///
+    /// IRQL: PASSIVE_LEVEL with `state_lock` held.
+    pub(crate) fn on_present_observed(&mut self, flags: u32) {
+        self.submits_seen = self.submits_seen.saturating_add(1);
+        if self.latency.is_none() && flags & WAITABLE_PRESENT_FLAG != 0 {
+            if let Ok(model) = FrameLatencyModel::new(flags) {
+                self.latency = Some(model);
+            }
+        }
+        if let Some(latency) = self.latency.as_mut() {
+            let admission = latency.note_present_submitted();
+            self.last_admission = match admission {
+                PresentAdmission::Accepted => 0,
+                PresentAdmission::WouldBlock => 1,
+                PresentAdmission::FailedHonest => 2,
+            };
+        }
+    }
+
+    /// Map one flip-chain terminal completion into the shadow latency
+    /// accountant. An error never changes the model (the model guarantees
+    /// state is unchanged) and is counted as a shadow refusal.
+    ///
+    /// IRQL: DISPATCH_LEVEL under `state_lock`.
+    pub(crate) fn on_completion_mapped(&mut self, completion: &FlipChainCompletion) {
+        let Some(mapped) = slot_completion_for(completion.kind) else {
+            return;
+        };
+        if let Some(latency) = self.latency.as_mut() {
+            if latency.on_completion(mapped).is_err() {
+                self.latency_refusals = self.latency_refusals.saturating_add(1);
+                self.last_admission = 3;
+            }
+        }
+    }
+
     /// TDR/stop/remove/restart drain: every in-flight frame closes
     /// `FailedHonest`; the statistics epoch advances so the next read
-    /// is disjoint.
+    /// is disjoint, and a shadow latency model is drained terminally
+    /// (permits stay 0, a drained swapchain never reads free).
     ///
     /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`.
     pub(crate) fn drain_failed_honest(&mut self) {
         self.bump_mode_epoch();
+        if let Some(latency) = self.latency.as_mut() {
+            let _ = latency.drain_failed_honest();
+        }
+    }
+
+    /// Shadow latency log fields: `(admission, permits, active_in_flight,
+    /// failed_frames)`.
+    pub(crate) fn latency_log_fields(&self) -> (u64, u64, u64, u64) {
+        match self.latency.as_ref() {
+            Some(latency) => (
+                u64::from(self.last_admission),
+                u64::from(latency.permits()),
+                latency.active_in_flight(),
+                latency.failed_frames(),
+            ),
+            None => (0, 0, 0, 0),
+        }
+    }
+
+    /// Change key for `PaceLat`: model presence, last admission code, and
+    /// completion refusal count (change-gated log).
+    pub(crate) fn latency_log_key(&self) -> u64 {
+        let present = u64::from(self.latency.is_some());
+        let refusal = self.latency_refusals & 0xff_ffff;
+        present | (u64::from(self.last_admission) << 8) | (refusal << 16)
     }
 
     pub(crate) const fn mode_epoch(&self) -> u64 {
@@ -132,11 +220,28 @@ impl PacingSeat {
     }
 }
 
-/// Size bound for the WI-1 seat fields inside `VblankChainState`.
+/// Size bound for the WI-2 seat fields inside `VblankChainState`
+/// (spec §3.3 required an updated bound if WI-2 grew past 256 B).
 const _: () = assert!(size_of::<PacingSeat>() <= 256);
 
 static PACE_STAT_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
 static PACE_BAD_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+static PACE_LAT_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Emit the change-gated `PaceLat` shadow record outside `state_lock`.
+///
+/// IRQL: PASSIVE..DISPATCH_LEVEL outside `state_lock`.
+pub(crate) fn emit_latency_log(key: u64, fields: (u64, u64, u64, u64)) {
+    crate::dxgk::record_if_changed(
+        &PACE_LAT_LAST,
+        b"PaceLat",
+        key,
+        fields.0,
+        fields.1,
+        fields.2,
+        fields.3,
+    );
+}
 
 /// Emit the throttled shadow stats evidence (outside `state_lock`):
 /// `PaceStat` on epoch/disjoint change, `PaceBad` on `bad_samples`

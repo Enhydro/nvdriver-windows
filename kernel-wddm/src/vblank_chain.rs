@@ -889,6 +889,7 @@ fn feed_flip_chain(
                                     CompletionKind::FailedHonest => failed_honest = true,
                                     CompletionKind::Cancelled | CompletionKind::Superseded => {}
                                 }
+                                state.pacing.on_completion_mapped(&completion);
                             }
                             Some(FlipChainOutcome::ProgramFlip {
                                 token,
@@ -1286,9 +1287,12 @@ fn consume_refusal_batch(
     let mut k = 0usize;
     while k < scratch.len {
         match scratch.get(k) {
-            Some(nv_win_core::gpu::display::flip_chain_model::FlipChainOutcome::Complete(_)) => {
+            Some(nv_win_core::gpu::display::flip_chain_model::FlipChainOutcome::Complete(
+                completion,
+            )) => {
                 state.flip_retired.fetch_add(1, Ordering::Relaxed);
                 out.retired = out.retired.saturating_add(1);
+                state.pacing.on_completion_mapped(&completion);
             }
             Some(nv_win_core::gpu::display::flip_chain_model::FlipChainOutcome::ProgramFlip {
                 token: t2,
@@ -1839,6 +1843,7 @@ fn drain_flip_count(state: &mut VblankChainState, ts_ns: u64, reason: DrainReaso
                     if completion.kind == CompletionKind::FailedHonest {
                         failed_honest = true;
                     }
+                    state.pacing.on_completion_mapped(&completion);
                 }
                 k += 1;
             }
@@ -1979,6 +1984,13 @@ pub fn flush_for_mode_change(state: &mut VblankChainState, timing: FlipTiming) -
                     state
                         .flip_retired
                         .fetch_add(count_batch_retired(scratch), Ordering::Relaxed);
+                    let mut k = 0usize;
+                    while k < scratch.len {
+                        if let Some(FlipChainOutcome::Complete(completion)) = scratch.get(k) {
+                            state.pacing.on_completion_mapped(&completion);
+                        }
+                        k += 1;
+                    }
                     0
                 }
                 Err(_) => 2,

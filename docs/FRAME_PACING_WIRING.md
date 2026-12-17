@@ -43,3 +43,27 @@ runtime claim stays an OPEN item or a shadow-only klog record.
   exists, and no `Flipped` fires until real hardware vblank proof
   lands. OQ-P1 wrap policy stays the landed low32 + disjoint-on-wrap
   default.
+
+## P2 — frame latency shadow accounting (WI-2)
+
+- Core: `SlotCompletion::RetiredWithoutPresent`, accounting identity
+  `submitted == completed + failed_frames + retired_frames + active`,
+  and `slot_completion_for(CompletionKind)` (one-way dependency:
+  latency names `CompletionKind`, flip chain never names latency).
+- Kernel seat: `latency: Option<FrameLatencyModel>` (created on the
+  first `DxgkDdiPresent` whose `Flags +0x6C` carries the waitable bit
+  `0x40`), `submits_seen: u64`. No handle, no signaling, no object.
+- Feed: `on_present_observed` from `DxgkDdiPresent` (PASSIVE,
+  `state_lock` held only for the pure update); `on_completion_mapped`
+  from every flip-chain terminal completion batch (hardware vblank,
+  program-refusal, TDR/stop drain, mode-change flush). Stop/TDR
+  drains call `latency.drain_failed_honest()` (permits go to 0 and
+  stay 0; failed is terminal).
+- Log (change-gated): `PaceLat` fields `(admission, permits,
+  active_in_flight, failed_frames)`; admission codes 0 Accepted,
+  1 WouldBlock, 2 FailedHonest, 3 completion refused (shadow-only).
+- Combined drain test (core) pins submit 3 → flip 1 → cancel 1 →
+  TDR-drain: stats committed 1, latency failed_frames 1, retired 1,
+  permits 0, `slot_free() == false`.
+- Live blocker: DXGI runtime owns the waitable object (§2.1); no UMD
+  waitable surface exists. OQ-P2 (max-latency 1..=16) stays OPEN.
