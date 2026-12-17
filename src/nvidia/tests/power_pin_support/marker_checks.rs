@@ -11,9 +11,12 @@ pub fn check_note_power_mapping(body: &str) -> Result<(), String> {
     if s.contains("2=>") || s.contains("3=>") {
         return Err("D1/D2 gained a model mapping".into());
     }
-    let want_err = "matchpower_lifecycle_model::transition(self.lifecycle,event){Ok(v)=>v,Err(_)=>returnSome((from,0xFFFF,0,0)),};";
+    let want_err = "matchpower_lifecycle_model::transition(self.lifecycle,event){Ok(v)=>v,Err(_)=>{returnSome(PowerPlanLog{";
     if !s.contains(want_err) {
         return Err("BadTransition 0xFFFF marker changed".into());
+    }
+    if !s.contains("Some(PowerPlanLog{from,to:0xFFFF,plan_len:0,gpu_steps:0,decision,});") {
+        return Err("BadTransition PowerPlanLog marker fields changed".into());
     }
     if s.matches("0xFFFF").count() != 1 {
         return Err("note_power must carry exactly one 0xFFFF marker".into());
@@ -23,7 +26,7 @@ pub fn check_note_power_mapping(body: &str) -> Result<(), String> {
 
 pub fn check_pwrplan_seat(set_power_body: &str, dxgk: &str) -> Result<(), String> {
     let s = squash(set_power_body);
-    let want = "ifletSome((from,to,plan_len,gpu_steps))={let_guard=unsafe{ctx.state_lock.lock_raise_to_dpc()};ctx.present_gate.note_power(device_power_state)}{klog::record(b\"PwrPlan\",from,to,plan_len,gpu_steps);}";
+    let want = "ifletSome(plan)={let_guard=unsafe{ctx.state_lock.lock_raise_to_dpc()};ctx.present_gate.note_power(decision)}{klog::record(b\"PwrPlan\",plan.packed_plan_word(),plan.decision.action.log_code(),plan.decision.uid.log_code(),u64::from(plan.decision.device_state_raw),);}";
     if !s.contains(want) {
         return Err("PwrPlan seat is not gated by note_power Some arm".into());
     }

@@ -3697,17 +3697,26 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt3(
 
 unsafe extern "system" fn dxgk_ddi_set_power_state(
     miniport_device_context: Pvoid,
-    _hardware_uid: u32,
+    hardware_uid: u32,
     device_power_state: u32,
-    _action_type: u32,
+    action_type: u32,
 ) -> NtStatusRaw {
+    let decision = nv_win_core::gpu::power_lifecycle_model::decode_power_decision(
+        action_type,
+        hardware_uid,
+        device_power_state,
+    );
     klog::record(b"DdiPower", 0, 0, 0, 0);
+    // WI-06 packing table (log-only, no behaviour branch on decoded fields):
+    // SetPwr a = action log code (0..8 named; bit63|raw for Unknown),
+    // b = uid log code (0 = DISPLAY_ADAPTER_HW_ID; bit63|raw for child),
+    // c = raw DEVICE_POWER_STATE, d = raw ActionType.
     klog::record(
         b"SetPwr",
-        u64::from(_hardware_uid),
-        u64::from(device_power_state),
-        u64::from(_action_type),
-        0,
+        decision.action.log_code(),
+        decision.uid.log_code(),
+        u64::from(decision.device_state_raw),
+        u64::from(action_type),
     );
     if miniport_device_context.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
@@ -3718,12 +3727,23 @@ unsafe extern "system" fn dxgk_ddi_set_power_state(
     // D0/D3 completions are synchronous in this DDI, so the intermediate
     // state is completed immediately and the merged plan logged. D1/D2
     // have no model event (UNVERIFIED) and stay with `wddm_state` only.
-    if let Some((from, to, plan_len, gpu_steps)) = {
+    if let Some(plan) = {
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        ctx.present_gate.note_power(device_power_state)
+        ctx.present_gate.note_power(decision)
     } {
-        klog::record(b"PwrPlan", from, to, plan_len, gpu_steps);
+        // WI-06 packing table (same single PwrPlan site):
+        // a = packed plan word (bits 0..8 from, 8..24 to incl. 0xFFFF,
+        //     24..32 plan_len, 32..40 gpu_steps),
+        // b = decoded action log code, c = decoded uid log code,
+        // d = raw DEVICE_POWER_STATE.
+        klog::record(
+            b"PwrPlan",
+            plan.packed_plan_word(),
+            plan.decision.action.log_code(),
+            plan.decision.uid.log_code(),
+            u64::from(plan.decision.device_state_raw),
+        );
     }
     // Vblank power seats (G6): D3 (PowerDeviceD3=4) drains as Stop; D0 (1)
     // installs a fresh chain. Drain never blocks the transition.

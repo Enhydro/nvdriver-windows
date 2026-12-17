@@ -126,11 +126,12 @@ fn p1_d1_d2_have_no_pwrplan_and_note_power_returns_none() {
     );
     let sp = squash(set_power);
     assert_eq!(DXGK_RS.matches("b\"PwrPlan\"").count(), 1);
-    assert!(sp.contains("ctx.present_gate.note_power(device_power_state)"));
-    assert!(sp.contains("klog::record(b\"PwrPlan\",from,to,plan_len,gpu_steps);"));
+    assert!(sp.contains("ctx.present_gate.note_power(decision)"));
+    assert!(sp.contains(
+        "klog::record(b\"PwrPlan\",plan.packed_plan_word(),plan.decision.action.log_code(),plan.decision.uid.log_code(),u64::from(plan.decision.device_state_raw),);"
+    ));
     assert!(
-        sp.find("ifletSome((from,to,plan_len,gpu_steps))=")
-            .expect("Some arm")
+        sp.find("ifletSome(plan)=").expect("Some arm")
             < sp.find("klog::record(b\"PwrPlan\"").expect("PwrPlan log")
     );
 }

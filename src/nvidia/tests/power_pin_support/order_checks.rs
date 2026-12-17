@@ -91,7 +91,10 @@ pub fn check_reset_order(reset_body: &str, present_gate: &str) -> Result<(), Str
     let plan_log = s
         .find("klog::record(b\"TdrPlan\",tdr_to,tdr_len,0,0);")
         .ok_or("TdrPlan reset log missing")?;
-    if !(en_clear < retire && retire < fixup && fixup < announce && announce < plan_log) {
+    // impl3-tdr R2 landed lifecycle-first order: note_tdr(true) (permit
+    // clear + TdrResetting flip) before EN clear, then flip drain, then
+    // plan log, then fence fixup. Composed-base pin.
+    if !(announce < en_clear && en_clear < retire && retire < plan_log && plan_log < fixup) {
         return Err("TDR reset ordering violated".into());
     }
     let note_tdr = squash(fn_block(present_gate, "pub fn note_tdr("));

@@ -55,10 +55,7 @@ fn p1_power_marker_checks_reject_synthetic_mutants() {
         DXGK_RS,
         "unsafe extern \"system\" fn dxgk_ddi_set_power_state(",
     );
-    let record_swap = set_power.replace(
-        "klog::record(b\"PwrPlan\", from, to, plan_len, gpu_steps);",
-        "klog::record(b\"PwrPlan\", to, from, plan_len, gpu_steps);",
-    );
+    let record_swap = set_power.replace("plan.packed_plan_word()", "plan.plan_len");
     assert_ne!(record_swap, set_power);
     assert!(check_pwrplan_seat(&record_swap, DXGK_RS).is_err());
 }
@@ -119,7 +116,8 @@ fn p7_stop_phase_check_rejects_synthetic_mutants() {
 
 #[test]
 fn p7_tdr_order_checks_reject_synthetic_mutants() {
-    // TDR order mutant: announce note_tdr before retire (all calls present).
+    // TDR order mutant: defer lifecycle flip/announce after EN clear
+    // (violates the composed-base lifecycle-first order).
     let reordered = "let _ = crate::vblank_chain::control_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, crate::vblank_chain::INTERRUPT_CRTC_VSYNC, false, true); ctx.present_gate.note_tdr(true); let retired = crate::vblank_chain::tdr_reset(&mut ctx.vblank_chain); notify_dma_completed_sync(ctx, sub, ch.node_ordinal, eng); klog::record(b\"TdrPlan\", tdr_to, tdr_len, 0, 0);";
     let reset = fn_block(
         DXGK_RS,
