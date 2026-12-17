@@ -51,7 +51,9 @@ use nv_win_core::gpu::display::flip_chain_model::{
 use nv_win_core::gpu::display::isr_handoff_model::{
     binding_is_current, isr_admit, HandoffEntry, HandoffKind, HandoffRing, IsrVerdict, ProofSeqlock,
 };
-use nv_win_core::gpu::display::present_model::{InterruptKind, PresentFormat};
+use nv_win_core::gpu::display::present_model::{
+    FlipFenceObservation, FlipFenceTracker, InterruptKind, PresentFormat,
+};
 use nv_win_core::gpu::display::proof_readiness::{ClearReason, ProofReadiness};
 use nv_win_core::gpu::display::scanout_backing::ScanoutBacking;
 use nv_win_core::gpu::display::vblank_notify_model::{
@@ -230,6 +232,13 @@ pub struct VblankChainState {
     /// the ISR and the DPC can never disagree on a conversion).
     qpc_freq: u64,
     qpc_base: u64,
+    /// S3 explicit DXGK allocation-handle -> planner slot/alloc-id map
+    /// (per adapter; populated at registration, consulted at decode;
+    /// the raw DXGK handle is never compared with a planner id).
+    allocation_identities: nv_win_core::gpu::display::flip_chain_model::AllocationIdentityMap,
+    /// S5 QueryCurrentFence change-only tracker (per adapter; exact
+    /// tuple over every logged changing field, never function-static).
+    qcf_flip_tracker: FlipFenceTracker,
 }
 
 /// Throttle counter for the emit-phase klog records (budget guard).
@@ -328,6 +337,7 @@ impl VblankChainState {
             );
             Self::init_chain_field(dst, timing);
             Self::init_flip_field(dst, head, num_buffers, timing);
+            Self::init_flip_identity_fields(dst);
             Self::init_batch_scratch_field(dst);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).pacing), PacingSeat::new());
             core::ptr::write(core::ptr::addr_of_mut!((*dst).tracked_address), 0);
@@ -384,6 +394,28 @@ impl VblankChainState {
     #[inline(never)]
     fn make_flip_chain(head: u8, num_buffers: usize, timing: FlipTiming) -> Option<FlipChain> {
         FlipChain::new(head, num_buffers, timing).ok()
+    }
+
+    /// Write the per-adapter S3 identity map and S5 flip-fence tracker
+    /// (outlined so the founding value's temporary never widens
+    /// `init_in_place`'s frame).
+    ///
+    /// # Safety
+    /// `dst` valid per `init_in_place` contract; fields written exactly once.
+    #[inline(never)]
+    // SAFETY: `dst` valid per `init_in_place` contract; fields written once.
+    unsafe fn init_flip_identity_fields(dst: *mut Self) {
+        // SAFETY: dst valid per contract; single field writes
+        unsafe {
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).allocation_identities),
+                nv_win_core::gpu::display::flip_chain_model::AllocationIdentityMap::empty(),
+            );
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).qcf_flip_tracker),
+                FlipFenceTracker::new(),
+            );
+        }
     }
 
     /// Write only the batch-scratch fields (outlined: 776 B temps
@@ -1350,71 +1382,112 @@ pub fn registered_buffer_at(state: &VblankChainState, address: u64) -> Option<(u
 }
 
 /// S3 identity decode (exact form, SetVidPnSourceAddress seat):
-/// the resident slot whose backing `alloc_id` equals the
-/// presented allocation handle AND whose `gpu_va` equals
-/// `address`. Returns `(index, pitch_bytes)`; `None` on any
-/// mismatch (BufferNotRegistered deny — cross-matches never
-/// resolve). Pure read; the core predicate is
-/// `FlipChain::decode_allocation`.
+/// resolve the opaque DXGK allocation handle through the per-adapter
+/// `AllocationIdentityMap` to the bound resident slot whose planner
+/// backing `alloc_id` and `gpu_va` match. The DXGK handle value is
+/// NEVER compared with a planner `alloc_id`; a missing binding is the
+/// distinct `AllocationNotMapped` deny, while a mapped handle whose
+/// slot is missing/non-resident/VA-mismatched denies
+/// `BufferNotRegistered`. Pure read.
 ///
 /// IRQL: any (pure read under the caller's lock).
 pub fn decode_present_buffer(
     state: &VblankChainState,
-    alloc_handle: usize,
+    dxgk_handle: usize,
     address: u64,
-) -> Option<(usize, u32)> {
-    let fc = state.flip_chain.as_ref()?;
-    let idx = fc.decode_allocation(alloc_handle as u64, address).ok()?;
-    let slot = fc.slot(idx)?;
-    let backing = slot.backing.as_ref()?;
-    Some((idx, backing.pitch_bytes))
+) -> Result<(usize, u32), nv_win_core::gpu::display::flip_chain_model::FlipChainError> {
+    let fc = state
+        .flip_chain
+        .as_ref()
+        .ok_or(nv_win_core::gpu::display::flip_chain_model::FlipChainError::AllocationNotMapped)?;
+    let (idx, backing) =
+        state
+            .allocation_identities
+            .decode_source(fc, dxgk_handle as u64, address)?;
+    Ok((idx, backing.pitch_bytes))
 }
 
-/// S3 identity decode (handle-only form, Present seat): resolve
-/// the allocation handle to `(index, gpu_va, pitch_bytes)` read
-/// back from the resident registration — the VA/pitch are never
-/// caller-echoed. `None` on unknown/zero/non-resident handle.
+/// S3 identity decode (handle-only form, Present seat): consult the
+/// explicit DXGK-handle -> planner-slot identity map and read
+/// `(index, gpu_va, pitch_bytes)` back from the bound resident
+/// registration — caller VA/pitch are never echoed. Map miss is the
+/// distinct `AllocationNotMapped` deny.
 ///
 /// IRQL: any (pure read under the caller's lock).
 pub fn decode_present_buffer_handle(
     state: &VblankChainState,
-    alloc_handle: usize,
-) -> Option<(usize, u64, u32)> {
-    let fc = state.flip_chain.as_ref()?;
-    let idx = fc.decode_allocation_handle(alloc_handle as u64).ok()?;
-    let slot = fc.slot(idx)?;
-    let backing = slot.backing.as_ref()?;
-    Some((idx, backing.gpu_va, backing.pitch_bytes))
+    dxgk_handle: usize,
+) -> Result<(usize, u64, u32), nv_win_core::gpu::display::flip_chain_model::FlipChainError> {
+    let fc = state
+        .flip_chain
+        .as_ref()
+        .ok_or(nv_win_core::gpu::display::flip_chain_model::FlipChainError::AllocationNotMapped)?;
+    let (idx, backing) = state
+        .allocation_identities
+        .decode_source_handle(fc, dxgk_handle as u64)?;
+    Ok((idx, backing.gpu_va, backing.pitch_bytes))
 }
 
-/// Register a flip buffer's backing (modeset seat passthrough).
+/// Register a flip buffer's backing together with its DXGK
+/// allocation-handle identity binding (S2 registration seat). Both
+/// domains are linked atomically: bind failure rolls the registration
+/// back; unregister drops the binding.
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok,
 /// 1 = no flip chain, 2 = model reject.
-pub fn register_buffer(state: &mut VblankChainState, idx: usize, backing: ScanoutBacking) -> u64 {
-    let code = match state.flip_chain.as_mut() {
-        Some(fc) => match fc.register_buffer(idx, backing) {
-            Ok(()) => 0,
-            Err(_) => 2,
-        },
-        None => 1,
+pub fn register_buffer(
+    state: &mut VblankChainState,
+    idx: usize,
+    dxgk_handle: u64,
+    backing: ScanoutBacking,
+) -> u64 {
+    let code = {
+        let (flip_chain, allocation_identities) =
+            (&mut state.flip_chain, &mut state.allocation_identities);
+        match flip_chain.as_mut() {
+            Some(fc) => {
+                match nv_win_core::gpu::display::flip_chain_model::register_buffer_with_identity(
+                    fc,
+                    allocation_identities,
+                    idx,
+                    backing,
+                    dxgk_handle,
+                ) {
+                    Ok(()) => 0,
+                    Err(_) => 2,
+                }
+            }
+            None => 1,
+        }
     };
     publish(state);
     code
 }
 
-/// Remove a buffer registration (S2 rollback seat): drains must
-/// have settled tokens first (core refuses in-flight/on-screen).
+/// Remove a buffer registration and its DXGK-handle identity binding
+/// (S2 rollback seat): drains must have settled tokens first (core
+/// refuses in-flight/on-screen and leaves the binding intact on
+/// refusal).
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok,
 /// 1 = no flip chain, 2 = model reject.
 pub fn unregister_buffer(state: &mut VblankChainState, idx: usize) -> u64 {
-    let code = match state.flip_chain.as_mut() {
-        Some(fc) => match fc.unregister_buffer(idx) {
-            Ok(()) => 0,
-            Err(_) => 2,
-        },
-        None => 1,
+    let code = {
+        let (flip_chain, allocation_identities) =
+            (&mut state.flip_chain, &mut state.allocation_identities);
+        match flip_chain.as_mut() {
+            Some(fc) => {
+                match nv_win_core::gpu::display::flip_chain_model::unregister_buffer_with_identity(
+                    fc,
+                    allocation_identities,
+                    idx,
+                ) {
+                    Ok(()) => 0,
+                    Err(_) => 2,
+                }
+            }
+            None => 1,
+        }
     };
     publish(state);
     code
@@ -1487,6 +1560,35 @@ pub fn scanline_at_now(state: &VblankChainState) -> (u32, bool) {
 /// IRQL: any (pure read).
 pub fn scanline(state: &VblankChainState) -> (u32, bool) {
     state.chain.scanline()
+}
+
+/// S5 QueryCurrentFence flip-fence observation (per adapter).
+/// Compares the exact tuple of every recorded changing field
+/// (flip-token fence, completed present id, DMA completed fence,
+/// node ordinal) against this adapter's `FlipFenceTracker`; emits
+/// `QcfFlip` on the first observation or any field change. The
+/// tracker lives in `VblankChainState` (per adapter), never in a
+/// function-static shared across adapters, and the DMA fence is
+/// never merged into the token/present-id spaces.
+///
+/// IRQL: PASSIVE_LEVEL..DISPATCH_LEVEL under `state_lock` (pure
+/// reads + change-only klog record; caller holds the lock).
+pub fn observe_qcf_flip(state: &mut VblankChainState, dma_completed_fence: u32, node_ordinal: u32) {
+    let next = FlipFenceObservation::new(
+        flip_token_fence(state),
+        completed_present_id(state),
+        u64::from(dma_completed_fence),
+        node_ordinal,
+    );
+    if state.qcf_flip_tracker.observe(next) {
+        klog::record(
+            b"QcfFlip",
+            next.flip_token_fence,
+            next.completed_present_id,
+            next.dma_completed_fence,
+            u64::from(next.node_ordinal),
+        );
+    }
 }
 
 /// Chain present-id fence (present-id space; R-G611.4).

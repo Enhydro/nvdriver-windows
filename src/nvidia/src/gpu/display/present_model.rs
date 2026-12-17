@@ -182,6 +182,189 @@ pub const fn flip_flags_verdict(flags: u32) -> FlipFlagsVerdict {
     }
 }
 
+/// Public WDK `DXGK_PRESENTFLAGS` form bits (docs accessed 2026-12-17):
+/// `Blt` bit0, `ColorFill` bit1, `Flip` bit2; bits 0..=7 also carry
+/// Blt/flip auxiliary flags (FlipWithNoWait, SrcColorKey, DstColorKey,
+/// LinearToSrgb, Rotate). Stereo/MPO form bits (>=bit8) are not
+/// supported by this single-plane seat and fail closed.
+/// <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_presentflags>
+pub const DXGK_PRESENTFLAG_BLT: u32 = 0x0000_0001;
+pub const DXGK_PRESENTFLAG_COLOR_FILL: u32 = 0x0000_0002;
+pub const DXGK_PRESENTFLAG_FLIP: u32 = 0x0000_0004;
+const DXGK_PRESENTFLAGS_SUPPORTED_MASK: u32 = 0x0000_00ff;
+
+/// `DXGK_PRESENT_SOURCE_INDEX` / `DXGK_PRESENT_DESTINATION_INDEX`
+/// (public `DXGKARG_PRESENT` / `DXGK_ALLOCATIONLIST` docs: source is
+/// `pAllocationList[1]`, destination is `pAllocationList[2]`, and the
+/// `hDeviceSpecificAllocation` member of element 0 is always NULL).
+/// <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_present>
+/// <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_allocationlist>
+pub const DXGK_PRESENT_SOURCE_INDEX: usize = 1;
+pub const DXGK_PRESENT_DESTINATION_INDEX: usize = 2;
+
+/// Present form selected from `DXGKARG_PRESENT.Flags`
+/// (`DXGK_PRESENTFLAGS`). Per public `DXGKDDI_PRESENT` semantics:
+/// - `Blt`: source and destination are both non-NULL (source index 1,
+///   destination index 2);
+/// - `Flip`: source is non-NULL (index 1), destination is NULL (index 2);
+/// - `ColorFill`: no source (index 1 is NULL), destination non-NULL
+///   (index 2).
+///
+/// <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_present>
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentForm {
+    Blt,
+    Flip,
+    ColorFill,
+}
+
+impl PresentForm {
+    /// Documented allocation-list element carrying the source handle.
+    pub const fn source_index(self) -> usize {
+        DXGK_PRESENT_SOURCE_INDEX
+    }
+
+    /// Documented allocation-list element carrying the destination handle.
+    pub const fn destination_index(self) -> usize {
+        DXGK_PRESENT_DESTINATION_INDEX
+    }
+
+    /// Whether the source element must be non-NULL for this form.
+    pub const fn source_present(self) -> bool {
+        !matches!(self, Self::ColorFill)
+    }
+
+    /// Whether the destination element must be non-NULL for this form.
+    pub const fn destination_present(self) -> bool {
+        !matches!(self, Self::Flip)
+    }
+}
+
+/// Present-form classification/validation failures. Every variant is
+/// fail-closed (the kernel consult must refuse to decode a source).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentFormError {
+    NoFormFlag,
+    AmbiguousFlags,
+    UnsupportedFlags,
+    MissingSource,
+    UnexpectedSource,
+    MissingDestination,
+    UnexpectedDestination,
+}
+
+/// Classify the present form from `DXGKARG_PRESENT.Flags` only.
+/// Refuses no-form/ambiguous and unsupported (stereo/MPO/reserved)
+/// flag combinations; never guesses a source index from flags=0.
+pub fn select_present_form(flags: u32) -> Result<PresentForm, PresentFormError> {
+    if flags & !DXGK_PRESENTFLAGS_SUPPORTED_MASK != 0 {
+        return Err(PresentFormError::UnsupportedFlags);
+    }
+    let form_bits =
+        flags & (DXGK_PRESENTFLAG_BLT | DXGK_PRESENTFLAG_COLOR_FILL | DXGK_PRESENTFLAG_FLIP);
+    if form_bits == DXGK_PRESENTFLAG_BLT {
+        Ok(PresentForm::Blt)
+    } else if form_bits == DXGK_PRESENTFLAG_FLIP {
+        Ok(PresentForm::Flip)
+    } else if form_bits == DXGK_PRESENTFLAG_COLOR_FILL {
+        Ok(PresentForm::ColorFill)
+    } else if form_bits == 0 {
+        Err(PresentFormError::NoFormFlag)
+    } else {
+        Err(PresentFormError::AmbiguousFlags)
+    }
+}
+
+/// Validate the documented source/destination handle presence for the
+/// selected form (indices are always 1/2; element 0 never carries a
+/// handle). Fail-closed on any mismatch.
+pub fn validate_present_form_handles(
+    form: PresentForm,
+    source_handle: u64,
+    destination_handle: u64,
+) -> Result<(), PresentFormError> {
+    if form.source_present() {
+        if source_handle == 0 {
+            return Err(PresentFormError::MissingSource);
+        }
+    } else if source_handle != 0 {
+        return Err(PresentFormError::UnexpectedSource);
+    }
+    if form.destination_present() {
+        if destination_handle == 0 {
+            return Err(PresentFormError::MissingDestination);
+        }
+    } else if destination_handle != 0 {
+        return Err(PresentFormError::UnexpectedDestination);
+    }
+    Ok(())
+}
+
+/// S5 QueryCurrentFence flip-fence observation tuple. Every recorded
+/// changing field participates in change detection; equality is exact
+/// tuple equality over all fields (no lossy key fold), so payload-only
+/// changes can never be suppressed while the token fence is stable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlipFenceObservation {
+    pub flip_token_fence: u64,
+    pub completed_present_id: u64,
+    pub dma_completed_fence: u64,
+    pub node_ordinal: u32,
+}
+
+impl FlipFenceObservation {
+    pub const fn new(
+        flip_token_fence: u64,
+        completed_present_id: u64,
+        dma_completed_fence: u64,
+        node_ordinal: u32,
+    ) -> Self {
+        Self {
+            flip_token_fence,
+            completed_present_id,
+            dma_completed_fence,
+            node_ordinal,
+        }
+    }
+}
+
+/// Per-adapter change-only tracker for the S5 `QcfFlip` record. One
+/// instance lives in each adapter's `VblankChainState` (never a
+/// function-static shared across adapters), so independent adapters
+/// cannot suppress each other's observations. First observation emits;
+/// thereafter any change in any field emits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlipFenceTracker {
+    last: Option<FlipFenceObservation>,
+}
+
+impl Default for FlipFenceTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FlipFenceTracker {
+    pub const fn new() -> Self {
+        Self { last: None }
+    }
+
+    pub const fn last(&self) -> Option<FlipFenceObservation> {
+        self.last
+    }
+
+    /// Record `next`; returns `true` when this is the first observation
+    /// or any field differs from the last observation.
+    pub fn observe(&mut self, next: FlipFenceObservation) -> bool {
+        if self.last == Some(next) {
+            false
+        } else {
+            self.last = Some(next);
+            true
+        }
+    }
+}
+
 pub const fn query_hw_caps() -> MpoCaps {
     MpoCaps {
         max_planes: 1,

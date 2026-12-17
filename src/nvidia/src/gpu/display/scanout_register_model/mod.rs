@@ -55,13 +55,26 @@ pub const PAGE_BYTES: u64 = 4096;
 /// session-sized coherent DMA arena serves both archs.
 pub const S2_ARENA_BYTES: usize = V3_MIN_ARENA_WORDS * 8;
 
+/// Real allocation-handle resolution capability. The kernel adapter
+/// implements this by calling `DXGKCB_GETHANDLEDATA` through
+/// `DXGKRNL_INTERFACE` (`+0x68`, `DXGKCB_GETHANDLEDATA` contract,
+/// Microsoft Learn `d3dkmddi.h`): a NULL private-data return means
+/// dxgkrnl could not resolve the handle (invalid/untrusted handle or
+/// allocation lifetime issue), which the kernel maps to
+/// `STATUS_INVALID_HANDLE`; a non-NULL pointer returns the resolved
+/// private-data value. Pure tests supply mock resolvers.
+pub trait DxgkHandleDataResolver {
+    fn resolve_alloc_handle_data(&self, dxgk_handle: u64) -> Option<usize>;
+}
+
 /// Opaque DXGK allocation handle validated as a caller-supplied
 /// DXGK-domain identity (e.g. `DXGKARG_SETVIDPNSOURCEADDRESS.hAllocation`
 /// / `DXGK_ALLOCATIONLIST.hDeviceSpecificAllocation`). The planner
 /// `ScanoutAlloc.id` domain is separate and is never mixed with this
 /// value. Field private: the only constructor is
-/// [`ValidatedAllocHandle::validate_caller_handle`], so a raw `u64`
-/// cannot be bound to a registration slot.
+/// [`ValidatedAllocHandle::validate_caller_handle`], which requires a
+/// [`DxgkHandleDataResolver`] resolution result, so neither a bare
+/// nonzero raw handle nor a failed/NULL resolution can be bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ValidatedAllocHandle {
     dxgk_handle: u64,
@@ -71,28 +84,31 @@ pub struct ValidatedAllocHandle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValidatedAllocHandleError {
     ZeroHandle,
+    /// `DXGKCB_GETHANDLEDATA` returned NULL (or the resolver was
+    /// unavailable): dxgkrnl could not resolve the handle to the exact
+    /// allocation. Kernel callers map this to `STATUS_INVALID_HANDLE`.
+    UnresolvedObject,
 }
 
 impl ValidatedAllocHandle {
-    /// Validate a raw caller-supplied DXGK allocation handle.
-    ///
-    /// Checks available in-tree today: nonzero (zero is the unbound
-    /// sentinel; S3 identity decode denies zero as unmapped), and the
-    /// caller's assertion that the value came from the DXGK
-    /// allocation object it validated.
-    ///
-    /// TODO(OPEN): actual DXGK handle-source validation — proving
-    /// the value came from the DXGK allocation being presented
-    /// (`DXGKARG_SETVIDPNSOURCEADDRESS.hAllocation` /
-    /// `DXGK_ALLOCATIONLIST.hDeviceSpecificAllocation`) rather than
-    /// a caller-invented number — needs the `dxgk.rs` allocation/
-    /// present caller context and is OPEN (FLIP-B3 intended caller;
-    /// do not guess handle-table semantics here).
-    pub fn validate_caller_handle(dxgk_handle: u64) -> Result<Self, ValidatedAllocHandleError> {
+    /// Validate a caller-supplied DXGK allocation handle through a
+    /// real resolution capability (`DXGKCB_GETHANDLEDATA` in the
+    /// kernel adapter; mock resolvers in host tests). A nonzero value
+    /// alone is insufficient: zero denies `ZeroHandle`, and a NULL /
+    /// zero private-data resolution denies `UnresolvedObject`. No raw
+    /// handle can be wrapped without the resolver returning non-NULL
+    /// private data for it.
+    pub fn validate_caller_handle<R: DxgkHandleDataResolver>(
+        dxgk_handle: u64,
+        resolver: &R,
+    ) -> Result<Self, ValidatedAllocHandleError> {
         if dxgk_handle == 0 {
             return Err(ValidatedAllocHandleError::ZeroHandle);
         }
-        Ok(Self { dxgk_handle })
+        match resolver.resolve_alloc_handle_data(dxgk_handle) {
+            Some(private_data) if private_data != 0 => Ok(Self { dxgk_handle }),
+            _ => Err(ValidatedAllocHandleError::UnresolvedObject),
+        }
     }
 
     /// The opaque DXGK handle value (never a planner `alloc_id`).
@@ -116,10 +132,12 @@ pub fn bind_dxgk_handle(
     Ok(())
 }
 
-/// Step-5 registration identity: the bound validated DXGK allocation
-/// handle, or the distinct [`RegisterError::UnboundDxgkHandle`] deny
-/// when unbound. There is NO planner-id fallback — the DXGK handle
-/// domain and the planner `alloc_id` domain are never mixed.
+/// Step-5 registration identity key: the bound validated DXGK
+/// allocation handle value used as the allocation-identity map key, or
+/// the distinct [`RegisterError::UnboundDxgkHandle`] deny when unbound.
+/// There is NO planner-id fallback — the DXGK handle and planner
+/// `alloc_id` domains are never mixed; registration binds this key to
+/// the planner `(slot, alloc_id)` through `AllocationIdentityMap`.
 pub fn registration_alloc_id(handle: Option<ValidatedAllocHandle>) -> Result<u64, RegisterError> {
     match handle {
         Some(handle) => Ok(handle.dxgk_handle()),

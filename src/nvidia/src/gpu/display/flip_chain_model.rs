@@ -272,6 +272,15 @@ pub enum FlipChainError {
     /// keeps core resolution identical to the kernel's first-match
     /// `registered_buffer_at`.
     AliasedBuffer,
+    /// S3 allocation-identity map miss: no binding exists for the
+    /// presented DXGK allocation handle. Distinct from
+    /// `BufferNotRegistered` (mapped handle whose hidden buffer is
+    /// missing, non-resident, or VA-mismatched); decode never compares
+    /// a DXGK handle with a planner `alloc_id` directly.
+    AllocationNotMapped,
+    /// S3 allocation-identity binding rejected (zero handle or alloc
+    /// id, out-of-range slot, or duplicate/conflicting slot entry).
+    BadAllocationIdentity,
     /// S2 proof quarantine: the VA was unregistered and its kernel
     /// proof has not been cleared (`note_proof_cleared`) yet.
     ProofPending,
@@ -353,6 +362,200 @@ impl FlipChainBufferSlot {
             in_flight_token: None,
         }
     }
+}
+
+/// One explicit allocation-identity binding: DXGK allocation handle
+/// (opaque value from the DXGK DDI handle domain, e.g.
+/// `DXGKARG_SETVIDPNSOURCEADDRESS.hAllocation` or
+/// `DXGK_ALLOCATIONLIST.hDeviceSpecificAllocation`) -> presenter
+/// planner slot index + planner allocation id
+/// (`ScanoutBacking.alloc_id` / `ScanoutAlloc.id`). The numeric spaces
+/// are unrelated; decode consults this map and never casts a DXGK
+/// handle into a planner id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AllocationIdentityBinding {
+    pub dxgk_handle: u64,
+    pub slot: usize,
+    pub alloc_id: u64,
+}
+
+/// Fixed-capacity per-adapter allocation-identity map. Registration
+/// inserts the binding; unregister removes it; decode resolves only
+/// through this map (a raw DXGK handle equal in value to a planner
+/// `alloc_id` still denies `AllocationNotMapped` without a binding).
+/// Pure safe code; bounded by `MAX_BUFFERS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AllocationIdentityMap {
+    entries: [Option<AllocationIdentityBinding>; MAX_BUFFERS],
+}
+
+impl AllocationIdentityMap {
+    pub const fn empty() -> Self {
+        Self {
+            entries: [None; MAX_BUFFERS],
+        }
+    }
+
+    /// Insert a DXGK-handle -> (slot, planner alloc id) binding. Zero
+    /// identities and out-of-range slots refuse `BadAllocationIdentity`;
+    /// reusing an existing slot/handle/planner id refuses
+    /// `AliasedBuffer` (one handle, one slot, one planner id).
+    pub fn bind(
+        &mut self,
+        dxgk_handle: u64,
+        slot: usize,
+        alloc_id: u64,
+    ) -> Result<(), FlipChainError> {
+        if dxgk_handle == 0 || alloc_id == 0 || slot >= MAX_BUFFERS {
+            return Err(FlipChainError::BadAllocationIdentity);
+        }
+        let mut i = 0usize;
+        while i < MAX_BUFFERS {
+            if let Some(entry) = self.entries.get(i).and_then(|slot_entry| *slot_entry) {
+                if entry.slot == slot
+                    || entry.dxgk_handle == dxgk_handle
+                    || entry.alloc_id == alloc_id
+                {
+                    return Err(FlipChainError::AliasedBuffer);
+                }
+            }
+            i += 1;
+        }
+        let mut i = 0usize;
+        while i < MAX_BUFFERS {
+            if let Some(free) = self.entries.get_mut(i) {
+                if free.is_none() {
+                    *free = Some(AllocationIdentityBinding {
+                        dxgk_handle,
+                        slot,
+                        alloc_id,
+                    });
+                    return Ok(());
+                }
+            }
+            i += 1;
+        }
+        Err(FlipChainError::BufferInUse)
+    }
+
+    /// Resolve a DXGK allocation handle binding. Zero/unknown handles
+    /// fail closed with the distinct `AllocationNotMapped` deny.
+    pub fn resolve(&self, dxgk_handle: u64) -> Result<AllocationIdentityBinding, FlipChainError> {
+        if dxgk_handle == 0 {
+            return Err(FlipChainError::AllocationNotMapped);
+        }
+        let mut i = 0usize;
+        while i < MAX_BUFFERS {
+            if let Some(entry) = self.entries.get(i).and_then(|slot_entry| *slot_entry) {
+                if entry.dxgk_handle == dxgk_handle {
+                    return Ok(entry);
+                }
+            }
+            i += 1;
+        }
+        Err(FlipChainError::AllocationNotMapped)
+    }
+
+    /// Remove the binding owned by `slot` (registration rollback /
+    /// teardown). Returns the removed binding, if any.
+    pub fn unbind_slot(&mut self, slot: usize) -> Option<AllocationIdentityBinding> {
+        let mut i = 0usize;
+        while i < MAX_BUFFERS {
+            if let Some(entry_slot) = self.entries.get_mut(i) {
+                if let Some(entry) = *entry_slot {
+                    if entry.slot == slot {
+                        *entry_slot = None;
+                        return Some(entry);
+                    }
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// S3 identity decode (handle+address form): consume ONLY the
+    /// explicit DXGK-handle binding, then require the bound slot's
+    /// resident backing to carry the bound planner `alloc_id` and the
+    /// presented `gpu_va`. Map miss = `AllocationNotMapped`; mapped but
+    /// missing/non-resident/VA-mismatched/backing-mismatched =
+    /// `BufferNotRegistered`.
+    pub fn decode_source(
+        &self,
+        chain: &FlipChain,
+        dxgk_handle: u64,
+        gpu_va: u64,
+    ) -> Result<(usize, ScanoutBacking), FlipChainError> {
+        let binding = self.resolve(dxgk_handle)?;
+        if gpu_va == 0 {
+            return Err(FlipChainError::BufferNotRegistered);
+        }
+        let slot = chain
+            .slot(binding.slot)
+            .ok_or(FlipChainError::BufferNotRegistered)?;
+        if !slot.resident {
+            return Err(FlipChainError::BufferNotRegistered);
+        }
+        let backing = slot.backing.ok_or(FlipChainError::BufferNotRegistered)?;
+        if backing.alloc_id != binding.alloc_id || backing.gpu_va != gpu_va {
+            return Err(FlipChainError::BufferNotRegistered);
+        }
+        Ok((binding.slot, backing))
+    }
+
+    /// S3 identity decode (handle-only form, Present seat): resolve the
+    /// DXGK handle binding and read the VA/pitch back from the bound
+    /// resident registration — caller values are never echoed.
+    pub fn decode_source_handle(
+        &self,
+        chain: &FlipChain,
+        dxgk_handle: u64,
+    ) -> Result<(usize, ScanoutBacking), FlipChainError> {
+        let binding = self.resolve(dxgk_handle)?;
+        let slot = chain
+            .slot(binding.slot)
+            .ok_or(FlipChainError::BufferNotRegistered)?;
+        if !slot.resident {
+            return Err(FlipChainError::BufferNotRegistered);
+        }
+        let backing = slot.backing.ok_or(FlipChainError::BufferNotRegistered)?;
+        if backing.alloc_id != binding.alloc_id {
+            return Err(FlipChainError::BufferNotRegistered);
+        }
+        Ok((binding.slot, backing))
+    }
+}
+
+/// Register a buffer together with its DXGK allocation-handle identity
+/// binding. Bind failure rolls the chain registration back (fail
+/// closed); the map is populated at the same registration point that
+/// stores `backing.alloc_id`, so the two domains are always linked.
+pub fn register_buffer_with_identity(
+    chain: &mut FlipChain,
+    identities: &mut AllocationIdentityMap,
+    idx: usize,
+    backing: ScanoutBacking,
+    dxgk_handle: u64,
+) -> Result<(), FlipChainError> {
+    chain.register_buffer(idx, backing)?;
+    if let Err(err) = identities.bind(dxgk_handle, idx, backing.alloc_id) {
+        let _ = chain.unregister_buffer(idx);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Unregister a buffer and drop its DXGK handle binding. A refused
+/// unregister (`BufferInUse`/`BadBuffer`) leaves the binding intact
+/// with the still-live registration.
+pub fn unregister_buffer_with_identity(
+    chain: &mut FlipChain,
+    identities: &mut AllocationIdentityMap,
+    idx: usize,
+) -> Result<(), FlipChainError> {
+    chain.unregister_buffer(idx)?;
+    identities.unbind_slot(idx);
+    Ok(())
 }
 
 /// The flip chain for one VidPn source/head.
@@ -554,10 +757,11 @@ impl FlipChain {
         Ok(())
     }
 
-    /// S3 identity decode (present seat): resolve a present's
-    /// allocation identity to the registered buffer index.
-    /// Exact match only — a RESIDENT slot whose backing
-    /// `alloc_id` AND `gpu_va` both equal the presented
+    /// S3 planner-domain exact identity decode: resolve a PLANNER
+    /// `alloc_id` (never a raw DXGK allocation handle — use
+    /// `AllocationIdentityMap::decode_source` for the DXGK domain) to
+    /// the registered buffer index. Exact match only — a RESIDENT slot
+    /// whose backing `alloc_id` AND `gpu_va` both equal the presented
     /// identity. Cross-matches (id of one slot, VA of another),
     /// unknown or zero identity, and non-resident registrations
     /// all refuse as `BufferNotRegistered`; never substitute
@@ -582,11 +786,11 @@ impl FlipChain {
         Err(FlipChainError::BufferNotRegistered)
     }
 
-    /// Handle-only form for the Present seat, whose allocation
-    /// list carries the allocation handle but no primary VA:
-    /// resolve by resident `alloc_id` alone; the VA/pitch are
-    /// then read back from the registration, never echoed by
-    /// the caller. Zero/unknown/non-resident refuse.
+    /// Planner-domain handle-only form: resolve by PLANNER `alloc_id`
+    /// alone (never a raw DXGK allocation handle — use
+    /// `AllocationIdentityMap::decode_source_handle` for that domain);
+    /// the VA/pitch are then read back from the registration, never
+    /// echoed by the caller. Zero/unknown/non-resident refuse.
     pub fn decode_allocation_handle(&self, alloc_id: u64) -> Result<usize, FlipChainError> {
         if alloc_id == 0 {
             return Err(FlipChainError::BufferNotRegistered);

@@ -1310,3 +1310,147 @@ fn decode_allocation_single_zero_guards_deny() {
         "single-zero gpu_va must deny"
     );
 }
+
+#[test]
+fn allocation_identity_map_separates_dxgk_and_planner_domains() {
+    // S3 fix: a raw DXGK allocation handle is NEVER compared with the
+    // planner alloc_id. Even when the numeric DXGK handle equals a
+    // registered alloc_id, decode without an explicit map binding must
+    // deny with the distinct AllocationNotMapped error; with a binding
+    // (handle X -> slot/alloc_id) it resolves through the map.
+    let mut c = chain3();
+    let dc = AllocationIdentityMap::empty();
+    assert_eq!(
+        dc.decode_source(&c, 1, VA0),
+        Err(FlipChainError::AllocationNotMapped),
+        "raw handle numerically equal to alloc_id must not decode"
+    );
+    assert_eq!(
+        dc.decode_source_handle(&c, 1),
+        Err(FlipChainError::AllocationNotMapped)
+    );
+    assert_eq!(
+        dc.decode_source(&c, 0, VA0),
+        Err(FlipChainError::AllocationNotMapped)
+    );
+
+    let mut m = AllocationIdentityMap::empty();
+    let dxgk_handle = 0x4F50_0000_0000_0001_u64;
+    m.bind(dxgk_handle, 0, 1).unwrap();
+    let (idx, backing) = m.decode_source(&c, dxgk_handle, VA0).unwrap();
+    assert_eq!(idx, 0);
+    assert_eq!(backing.alloc_id, 1);
+    assert_eq!(backing.gpu_va, VA0);
+    assert_eq!(
+        m.decode_source(&c, dxgk_handle, VA1),
+        Err(FlipChainError::BufferNotRegistered),
+        "mapped handle with another slot's VA denies"
+    );
+    assert_eq!(
+        m.decode_source(&c, 1, VA0),
+        Err(FlipChainError::AllocationNotMapped),
+        "the planner-id numeric lookalike is still unmapped"
+    );
+    let (idx, backing) = m.decode_source_handle(&c, dxgk_handle).unwrap();
+    assert_eq!(idx, 0);
+    assert_eq!(backing.gpu_va, VA0);
+
+    // Mapped but non-resident slot denies BufferNotRegistered (distinct
+    // from the unmapped AllocationNotMapped deny).
+    c.note_buffer_resident(0, false).unwrap();
+    assert_eq!(
+        m.decode_source(&c, dxgk_handle, VA0),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    assert_eq!(
+        m.decode_source_handle(&c, dxgk_handle),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    assert_ne!(
+        FlipChainError::AllocationNotMapped,
+        FlipChainError::BufferNotRegistered
+    );
+
+    // Binding whose stored planner id disagrees with the slot backing
+    // fails closed (never trusts the map binding blindly).
+    let mut mismatch = AllocationIdentityMap::empty();
+    mismatch.bind(dxgk_handle, 0, 2).unwrap();
+    assert_eq!(
+        mismatch.decode_source(&c, dxgk_handle, VA0),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    assert_eq!(
+        mismatch.decode_source_handle(&c, dxgk_handle),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+}
+
+#[test]
+fn allocation_identity_map_bind_conflicts_and_lifecycle() {
+    let mut m = AllocationIdentityMap::empty();
+    // Zero identities and out-of-range slots refuse distinctly.
+    assert_eq!(m.bind(0, 0, 1), Err(FlipChainError::BadAllocationIdentity));
+    assert_eq!(m.bind(7, 0, 0), Err(FlipChainError::BadAllocationIdentity));
+    assert_eq!(
+        m.bind(7, MAX_BUFFERS, 1),
+        Err(FlipChainError::BadAllocationIdentity)
+    );
+    assert_eq!(m.resolve(7), Err(FlipChainError::AllocationNotMapped));
+
+    // One handle, one slot, one planner id: conflicting binds deny.
+    m.bind(10, 0, 1).unwrap();
+    assert_eq!(m.bind(10, 1, 2), Err(FlipChainError::AliasedBuffer));
+    assert_eq!(m.bind(11, 0, 2), Err(FlipChainError::AliasedBuffer));
+    assert_eq!(m.bind(11, 1, 1), Err(FlipChainError::AliasedBuffer));
+    assert_eq!(m.resolve(10).map(|b| (b.slot, b.alloc_id)), Ok((0, 1)));
+
+    // Full map denies a further bind.
+    m.bind(11, 1, 2).unwrap();
+    m.bind(12, 2, 3).unwrap();
+    m.bind(13, 3, 4).unwrap();
+    assert_eq!(m.bind(14, 4, 5), Err(FlipChainError::BadAllocationIdentity));
+    assert_eq!(m.bind(14, 2, 5), Err(FlipChainError::AliasedBuffer));
+
+    // Unbind frees loops the binding for reuse; unrelated slots stay.
+    assert_eq!(m.unbind_slot(2).map(|b| b.dxgk_handle), Some(12));
+    assert_eq!(m.unbind_slot(2), None);
+    assert_eq!(m.resolve(12), Err(FlipChainError::AllocationNotMapped));
+    assert_eq!(m.bind(15, 2, 3), Ok(()));
+    assert_eq!(m.resolve(15).map(|b| b.slot), Ok(2));
+    assert_eq!(m.resolve(10).map(|b| b.slot), Ok(0));
+}
+
+#[test]
+fn register_buffer_with_identity_populates_and_rolls_back_map() {
+    let mut c = FlipChain::new(0, 2, timing()).unwrap();
+    let mut m = AllocationIdentityMap::empty();
+    let handle = 0x4F50_0000_0000_0003_u64;
+    register_buffer_with_identity(&mut c, &mut m, 0, backing(3, VA0), handle).unwrap();
+    // Registered but not resident: map exists, decode denies not-registered.
+    assert_eq!(
+        m.decode_source_handle(&c, handle),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    c.note_buffer_resident(0, true).unwrap();
+    assert_eq!(m.decode_source(&c, handle, VA0).map(|(i, _)| i), Ok(0));
+    // Duplicate handle on another slot rolls the new chain registration
+    // back and preserves the original binding.
+    assert_eq!(
+        register_buffer_with_identity(&mut c, &mut m, 1, backing(4, VA1), handle),
+        Err(FlipChainError::AliasedBuffer)
+    );
+    assert!(c.slot(1).unwrap().backing.is_none());
+    assert!(!c.slot(1).unwrap().resident);
+    assert_eq!(m.resolve(handle).map(|b| b.slot), Ok(0));
+    // Unregister removes the map binding; decode returns the distinct
+    // unmapped deny and the handle can be rebound to a fresh registration.
+    unregister_buffer_with_identity(&mut c, &mut m, 0).unwrap();
+    assert_eq!(m.resolve(handle), Err(FlipChainError::AllocationNotMapped));
+    assert_eq!(
+        m.decode_source_handle(&c, handle),
+        Err(FlipChainError::AllocationNotMapped)
+    );
+    register_buffer_with_identity(&mut c, &mut m, 0, backing(3, VA0), handle).unwrap();
+    c.note_buffer_resident(0, true).unwrap();
+    assert_eq!(m.decode_source(&c, handle, VA0).map(|(i, _)| i), Ok(0));
+}

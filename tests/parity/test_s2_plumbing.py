@@ -14,9 +14,12 @@ tests.rs`). They pin:
   and is freed on the existing release_dma path;
 - a raw u64 cannot be bound: the slot stores Option<ValidatedAllocHandle>
   and the setter/core binder take the validated wrapper constructed only
-  by validate_caller_handle (TODO(OPEN) for the DXGK-source validation);
+  by validate_caller_handle through a real DxgkHandleDataResolver
+  (kernel adapter calls DXGKCB_GETHANDLEDATA; NULL -> STATUS_INVALID_HANDLE);
 - step 5 has NO planner-id fallback: an unbound slot denies with the
-  distinct core `UnboundDxgkHandle` label.
+  distinct core `UnboundDxgkHandle` label, the planner `alloc_id` stays
+  the presenter planner id, and the validated DXGK handle is bound to
+  planner (slot, alloc_id) through the explicit AllocationIdentityMap.
 """
 
 from __future__ import annotations
@@ -213,36 +216,30 @@ class S2PlumbingTests(unittest.TestCase):
         )
 
     def test_step5_denies_unbound_and_never_falls_back_to_planner_id(self) -> None:
-        step5 = _between(
-            self.ampere,
-            "fn ampere_s2_step5_register(",
-            "fn ampere_s2_step5_apply_identity(",
+        step5 = self.ampere[self.ampere.index("fn ampere_s2_step5_register("):]
+        identity_match = re.search(
+            r"registration_alloc_id\(\s*slot\.dxgk_handle", step5
         )
-        apply_at = step5.index(
-            "if ampere_s2_step5_apply_identity(&mut backing, slot.dxgk_handle).is_err() {"
+        self.assertIsNotNone(identity_match)
+        identity_at = identity_match.start()
+        register_match = re.search(
+            r"crate::vblank_chain::register_buffer\(\s*state,\s*"
+            r"request\.slot,\s*dxgk_handle,\s*backing\s*\)",
+            step5,
         )
-        register_at = step5.index(
-            "crate::vblank_chain::register_buffer(state, request.slot, backing)"
-        )
-        self.assertLess(apply_at, register_at)
+        self.assertIsNotNone(register_match)
+        register_at = register_match.start()
+        self.assertLess(identity_at, register_at)
+        # The backing keeps the presenter planner alloc_id; no rewrite to
+        # the DXGK handle inside the backing identity field.
+        self.assertNotIn("backing.alloc_id=", step5)
         self.assertNotIn("slot.alloc.id", step5)
         self.assertNotIn("preferred_alloc_id", self.ampere)
+        self.assertNotIn("ampere_s2_step5_apply_identity", self.ampere)
+        self.assertNotIn("ampere_s2_step5_alloc_id", self.ampere)
 
-        apply_fn = _between(
-            self.ampere,
-            "fn ampere_s2_step5_apply_identity(",
-            "fn ampere_s2_step5_alloc_id(",
-        )
-        self.assertIn(
-            "backing.alloc_id = ampere_s2_step5_alloc_id(handle)?;", apply_fn
-        )
-        self.assertIn("Ok(())", apply_fn)
-        alloc_fn = self.ampere[self.ampere.index("fn ampere_s2_step5_alloc_id("):]
-        self.assertIn("registration_alloc_id(handle)", alloc_fn)
-        self.assertNotIn("u32", alloc_fn)
-
-        # Core: bound validated handle resolves; None is the distinct
-        # UnboundDxgkHandle deny (no planner-id fallback).
+        # Core: bound validated handle resolves to the registration key;
+        # None is the distinct UnboundDxgkHandle deny (no planner fallback).
         self.assertIn(
             "pub fn registration_alloc_id(handle: Option<ValidatedAllocHandle>) "
             "-> Result<u64, RegisterError> { match handle { "
@@ -251,10 +248,8 @@ class S2PlumbingTests(unittest.TestCase):
             self.core,
         )
 
-    def test_validated_handle_type_level_gate_and_todo_open(self) -> None:
-        # Raw u64 cannot be bound: slot stores Option<ValidatedAllocHandle>,
-        # binder takes ValidatedAllocHandle only, and the wrapper field is
-        # private with a single constructor documenting TODO(OPEN).
+    def test_validated_handle_requires_gethandledata_resolution(self) -> None:
+        # Slot/binder type-level gate retained from FLIP-B2.
         self.assertIn(
             "pub dxgk_handle: Option<nv_win_core::gpu::display::scanout_register_model::ValidatedAllocHandle>",
             self.session,
@@ -263,25 +258,100 @@ class S2PlumbingTests(unittest.TestCase):
         self.assertIn("dxgk_handle: None", self.ampere)
         self.assertNotIn("dxgkrnl_handle", self.ampere)
 
+        # Core: only constructor requires a real resolver; nonzero alone
+        # no longer validates, and failed/NULL resolution denies.
         self.assertIn(
             "pub struct ValidatedAllocHandle { dxgk_handle: u64, }", self.core
         )
         self.assertNotIn("pub dxgk_handle: u64", self.core)
+        self.assertIn("pub trait DxgkHandleDataResolver", self.core)
+        self.assertIn("UnresolvedObject", self.core)
         self.assertIn(
-            "pub fn validate_caller_handle(dxgk_handle: u64) -> "
-            "Result<Self, ValidatedAllocHandleError> { "
-            "if dxgk_handle == 0 { "
-            "return Err(ValidatedAllocHandleError::ZeroHandle); } "
-            "Ok(Self { dxgk_handle }) }",
+            "pub fn validate_caller_handle<R: DxgkHandleDataResolver>(",
             self.core,
         )
-        self.assertIn("TODO(OPEN)", self.core_raw)
-        self.assertIn("OPEN (FLIP-B3 intended caller", self.core_raw)
+        self.assertRegex(
+            self.core,
+            r"validate_caller_handle<R: DxgkHandleDataResolver>\(\s*"
+            r"dxgk_handle: u64,\s*resolver: &R,?\s*\) -> "
+            r"Result<Self, ValidatedAllocHandleError>",
+        )
+        self.assertRegex(
+            self.core,
+            r"match resolver\.resolve_alloc_handle_data\(dxgk_handle\)",
+        )
+        self.assertIn(
+            "Some(private_data) if private_data != 0 => Ok(Self { dxgk_handle }),",
+            self.core,
+        )
+        self.assertIn(
+            "_ => Err(ValidatedAllocHandleError::UnresolvedObject),",
+            self.core,
+        )
+        self.assertNotIn("TODO(OPEN)", self.core_raw)
         self.assertRegex(
             self.core,
             r"pub fn bind_dxgk_handle\(\s*bound: &mut Option<ValidatedAllocHandle>,"
             r"\s*handle: ValidatedAllocHandle,?\s*\)",
         )
+
+        # Kernel DXGKCB_GETHANDLEDATA contract: typed +0x68 callback,
+        # exact 12-B DXGKARGCB_GETHANDLEDATA layout, NULL => invalid
+        # handle, and the resolver-backed constructor only.
+        dxgk_raw = _read("kernel-wddm/src/dxgk.rs")
+        self.assertIn(
+            "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkcb_gethandledata",
+            dxgk_raw,
+        )
+        self.assertIn(
+            "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkargcb_gethandledata",
+            dxgk_raw,
+        )
+        self.assertIn("pub struct DxgkArgCbGetHandleData", self.dxgk)
+        self.assertIn(
+            "offset_of!(DxgkArgCbGetHandleData, h_object) == 0", self.dxgk
+        )
+        self.assertIn(
+            "offset_of!(DxgkArgCbGetHandleData, handle_type) == 4", self.dxgk
+        )
+        self.assertIn("offset_of!(DxgkArgCbGetHandleData, flags) == 8", self.dxgk)
+        self.assertIn("size_of::<DxgkArgCbGetHandleData>() == 12", self.dxgk)
+        self.assertIn("const DXGK_HANDLE_ALLOCATION: u32 = 1;", self.dxgk)
+        self.assertIn(
+            "const DXGKCB_GETHANDLEDATA_FLAG_DEVICE_SPECIFIC: u32 = 1;",
+            self.dxgk,
+        )
+        self.assertIn(
+            "pub dxgk_cb_get_handle_data: Option<unsafe extern \"\" fn(*const DxgkArgCbGetHandleData) -> Pvoid>,",
+            self.dxgk,
+        )
+        self.assertIn(
+            "offset_of!(DxgkInterface, dxgk_cb_get_handle_data) == 0x68",
+            self.dxgk,
+        )
+        self.assertIn("let data = unsafe { callback(&args) };", self.dxgk)
+        self.assertIn(
+            "if data.is_null() { None } else { Some(data as usize) }",
+            self.dxgk,
+        )
+        self.assertRegex(
+            self.dxgk,
+            r"ValidatedAllocHandle::validate_caller_handle\(\s*"
+            r"dxgk_handle,\s*&resolver,?\s*\)",
+        )
+        self.assertIn(
+            "map_err(|_| NtStatus::INVALID_HANDLE.raw())", self.dxgk
+        )
+        # Non-enabling: validation helper has zero callers (definition only).
+        self.assertEqual(self.dxgk.count("dxgk_validate_caller_alloc_handle("), 1)
+        for path in sorted(KERNEL_SRC.rglob("*.rs")):
+            if path.name == "dxgk.rs":
+                continue
+            self.assertNotIn(
+                "dxgk_validate_caller_alloc_handle(",
+                _normalized(path.read_text(encoding="utf-8")),
+                f"unexpected caller in {path.relative_to(ROOT)}",
+            )
 
         setter = _between(
             self.dispatch,
@@ -298,7 +368,6 @@ class S2PlumbingTests(unittest.TestCase):
         ]
         self.assertIn("-> Option<ValidatedAllocHandle>", getter)
         self.assertIn(".and_then(|s| s.dxgk_handle)", getter)
-
 
 if __name__ == "__main__":
     unittest.main()

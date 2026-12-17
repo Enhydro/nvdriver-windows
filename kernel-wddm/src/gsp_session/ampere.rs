@@ -3526,15 +3526,19 @@ impl GspRuntimeSession {
     /// fail-closed (capability refused) and the executor's
     /// StaticScanout consult denies, so this step is unreachable
     /// until their per-stage approvals land. Backing identity:
-    /// the slot's bound validated DXGK allocation handle
-    /// (`slot.dxgk_handle`, FLIP-2 plumbing setter seam — FLIP-B3
-    /// intended caller; runtime source OPEN). An unbound slot denies
+    /// `backing.alloc_id` remains the presenter-issued planner id
+    /// (`slot.alloc.id`) and the explicit per-adapter
+    /// allocation-identity map binds the slot's validated DXGK
+    /// allocation handle (`slot.dxgk_handle`, FLIP-2 plumbing setter
+    /// seam; the runtime source is the FLIP-B3 DXGKCB_GETHANDLEDATA
+    /// resolver before a caller binds it) to that planner
+    /// `(slot, alloc_id)` at this registration point, so decode never
+    /// compares values from the two domains. An unbound slot denies
     /// with core `UnboundDxgkHandle` (distinct deny label; there is
-    /// no planner-id fallback — the DXGK handle and planner id
-    /// domains are never mixed). Resident failure unregisters before
-    /// refusing; the executor's step-1 undo then frees the planner
-    /// slot. IRQL: PASSIVE_LEVEL under the caller's `state_lock`
-    /// (executor discipline).
+    /// no planner-id fallback). Resident failure unregisters (dropping
+    /// the binding) before refusing; the executor's step-1 undo then
+    /// frees the planner slot. IRQL: PASSIVE_LEVEL under the caller's
+    /// `state_lock` (executor discipline).
     fn ampere_s2_step5_register(
         &mut self,
         state: &mut crate::vblank_chain::VblankChainState,
@@ -3543,7 +3547,14 @@ impl GspRuntimeSession {
         let Some(slot) = self.s2_slots.get(request.slot).and_then(|s| s.as_ref()) else {
             return 2;
         };
-        let mut backing = match nv_win_core::gpu::display::scanout_presenter::ScanoutPresenter::plan_registration_backing(
+        let Ok(dxgk_handle) =
+            nv_win_core::gpu::display::scanout_register_model::registration_alloc_id(
+                slot.dxgk_handle,
+            )
+        else {
+            return 2;
+        };
+        let backing = match nv_win_core::gpu::display::scanout_presenter::ScanoutPresenter::plan_registration_backing(
             &slot.alloc,
             request.phys_base,
             request.backing_va,
@@ -3552,10 +3563,7 @@ impl GspRuntimeSession {
             Ok(backing) => backing,
             Err(_) => return 2,
         };
-        if ampere_s2_step5_apply_identity(&mut backing, slot.dxgk_handle).is_err() {
-            return 2;
-        }
-        if crate::vblank_chain::register_buffer(state, request.slot, backing) != 0 {
+        if crate::vblank_chain::register_buffer(state, request.slot, dxgk_handle, backing) != 0 {
             return 2;
         }
         if crate::vblank_chain::note_buffer_resident(state, request.slot, true) != 0 {
@@ -3564,26 +3572,4 @@ impl GspRuntimeSession {
         }
         0
     }
-}
-
-/// Step-5 identity application (FLIP-2 plumbing): rewrite the
-/// presenter-planned backing's `alloc_id` from the slot's bound
-/// validated DXGK handle through the deny-capable identity pair
-/// (`UnboundDxgkHandle` denies; no planner-id fallback). Pure; no
-/// hardware contact.
-fn ampere_s2_step5_apply_identity(
-    backing: &mut nv_win_core::gpu::display::scanout_backing::ScanoutBacking,
-    handle: Option<nv_win_core::gpu::display::scanout_register_model::ValidatedAllocHandle>,
-) -> Result<(), nv_win_core::gpu::display::scanout_register_model::RegisterError> {
-    backing.alloc_id = ampere_s2_step5_alloc_id(handle)?;
-    Ok(())
-}
-
-/// Step-5 identity predicate at the kernel seam: delegates to the
-/// core rule (bound validated DXGK handle or `UnboundDxgkHandle`
-/// deny; the planner id is never a fallback).
-fn ampere_s2_step5_alloc_id(
-    handle: Option<nv_win_core::gpu::display::scanout_register_model::ValidatedAllocHandle>,
-) -> Result<u64, nv_win_core::gpu::display::scanout_register_model::RegisterError> {
-    nv_win_core::gpu::display::scanout_register_model::registration_alloc_id(handle)
 }
