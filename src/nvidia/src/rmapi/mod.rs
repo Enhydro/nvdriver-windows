@@ -3644,7 +3644,11 @@ mod tests {
             u32::from_le_bytes(exact[0x150..0x154].try_into().unwrap()),
             0x1000
         );
-        assert!(exact[0x024..0x150].iter().all(|&b| b == 0));
+        for (i, &b) in exact.iter().enumerate() {
+            if !WRITTEN.iter().any(|&(lo, hi)| i >= lo && i < hi) {
+                assert_eq!(b, 0, "KMDDOD short caps byte {i:#x} must stay zero");
+            }
+        }
         // Short buffers fail closed and are not partially written.
         let mut short = [0xffu8; 0x153];
         assert_eq!(
