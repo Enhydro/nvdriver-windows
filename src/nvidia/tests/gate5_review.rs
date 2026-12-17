@@ -38,6 +38,10 @@ const VBLANK_RS: &str = include_str!("../../../kernel-wddm/src/vblank_chain.rs")
 const DXGK_RS: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
 const PERMIT_IO_RS: &str = include_str!("../../../kernel-wddm/src/permit_io.rs");
 const GSP_SESSION_RS: &str = include_str!("../../../kernel-wddm/src/gsp_session.rs");
+const AMPERE_S2_STEPS_RS: &str =
+    include_str!("../../../kernel-wddm/src/gsp_session/ampere_s2_steps.rs");
+const AMPERE_S2_TEARDOWN_RS: &str =
+    include_str!("../../../kernel-wddm/src/gsp_session/ampere_s2_teardown.rs");
 const FLIP_CHAIN_RS: &str = include_str!("../src/gpu/display/flip_chain_model.rs");
 const SCANOUT_PRESENTER_RS: &str = include_str!("../src/gpu/display/scanout_presenter.rs");
 
@@ -1926,11 +1930,8 @@ fn stageb_s2_skeleton_pinned() {
             "{step} must delegate to the impl in ampere_s2_steps.rs"
         );
     }
-    let steps_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../kernel-wddm/src/gsp_session/ampere_s2_steps.rs");
-    let steps_src = fs::read_to_string(&steps_path)
-        .unwrap_or_else(|_| panic!("ampere_s2_steps.rs missing: {}", steps_path.display()));
-    let stepsn = normalized_code(&steps_src);
+    let steps_src = AMPERE_S2_STEPS_RS;
+    let stepsn = normalized_code(steps_src);
     assert!(
         stepsn.contains("fninstall_gmmu_root"),
         "capability must define install_gmmu_root"
@@ -1955,10 +1956,63 @@ fn stageb_s2_skeleton_pinned() {
         stepsn.contains("cleared==plan.pages"),
         "clear success must require cleared == plan.pages (P2 count check)"
     );
-    for forbidden in [".fill(", "write_bytes", "zero_arena", "copy_nonoverlapping"] {
+    // Per-function normalized pins replace the whole-skeleton denylist
+    // (plan s10.2 pin redesign).
+    let step2_fn = source_fn_body(steps_src, "ampere_s2_step2_impl");
+    let step2n = normalized_code(step2_fn);
+    let arch_at = step2n
+        .find("ampere_s2_scanout_arch()")
+        .expect("step2 body must derive arch from the session");
+    let plan_at = step2n
+        .find("step2_gmmu_map(")
+        .expect("step2 body must call core step2_gmmu_map");
+    assert!(
+        arch_at < plan_at,
+        "step2 arch must be session-derived before the core plan call"
+    );
+    for forbidden in [
+        "register_buffer(",
+        "note_buffer_resident(",
+        "note_notifier_binding(",
+        "MmMapLockedPages",
+        ".write32(",
+        "ptr::write",
+        ".fill(",
+        "write_bytes",
+        "zero_arena",
+        "copy_nonoverlapping",
+        "arena[",
+        "arena_bytes[",
+    ] {
         assert!(
-            !stepsn.contains(forbidden),
-            "steps glue must never bulk-zero the shared arena: {forbidden} (P2)"
+            !step2n.contains(forbidden),
+            "step2 body must never reach {forbidden}"
+        );
+    }
+    let step3_start = steps_src
+        .find("fn alloc_surface_ctxdma(")
+        .expect("step3 capability alloc missing");
+    let step3_end = steps_src
+        .find("fn ampere_s2_clear_arena(")
+        .expect("step3 capability slice close missing");
+    assert!(
+        step3_start < step3_end,
+        "step3 capability slice order malformed"
+    );
+    let step3n = normalized_code(&steps_src[step3_start..step3_end]);
+    for needle in [
+        "NV01_CONTEXT_DMA",
+        "NV0002_CTRL_CMD_BIND_CONTEXTDMA",
+        "CtxDmaAllocParams",
+        "encode_ctxdma_bind",
+        "ampere_rm_alloc_r570",
+        "ampere_rm_ctrl_r570",
+        "ampere_rm_free_r570",
+        "step3_ctxdma_bind(",
+    ] {
+        assert!(
+            step3n.contains(needle),
+            "step3 slice must carry {needle} via the landed encoders/session seams"
         );
     }
     for forbidden in [
@@ -1968,10 +2022,11 @@ fn stageb_s2_skeleton_pinned() {
         "MmMapLockedPages",
         ".write32(",
         "ptr::write",
+        "zero_arena",
     ] {
         assert!(
-            !stepsn.contains(forbidden),
-            "steps file must never reach {forbidden}"
+            !step3n.contains(forbidden),
+            "step3 slice must never reach {forbidden}"
         );
     }
     assert!(
@@ -2147,20 +2202,45 @@ fn stageb_s2_skeleton_pinned() {
         "undo must not release session caller reserves (F-A10)"
     );
     assert!(
-        undon.contains("planner.free(taken.handle).is_ok()"),
-        "undo must check the slot free result (truthful counting)"
-    );
-    assert!(
-        undon.contains("cap.free_ctxdma("),
-        "undo must execute FreeCtxdma actions via the capability (Q5)"
-    );
-    assert!(
-        undon.contains("ampere_s2_clear_arena("),
-        "undo must execute UnmapGmmu actions via plan-scoped clearing (Q5)"
+        undon.contains("ampere_s2_teardown_slot(self,cap,state,slot)"),
+        "undo must route through the M1 execute-then-apply teardown seat"
     );
     assert!(
         !undon.contains("zero_arena"),
         "undo must never zero the whole shared arena (P2)"
+    );
+    let teardownn = normalized_code(AMPERE_S2_TEARDOWN_RS);
+    assert!(
+        teardownn.contains("next_teardown_action(")
+            && teardownn.contains("execute_teardown_action(")
+            && teardownn.contains("apply_teardown_action("),
+        "teardown seat must compose the core walker execute-then-apply"
+    );
+    let exec_at = teardownn
+        .find("if!execute_teardown_action(session,cap,chain,action){returnfalse;}")
+        .expect("teardown must fail closed when execute fails");
+    let apply_at = teardownn
+        .find("ifapply_teardown_action(model,event,action).is_err(){returnfalse;}")
+        .expect("teardown must apply the walker action");
+    assert!(
+        exec_at < apply_at,
+        "teardown must execute hardware before applying walker state (R12)"
+    );
+    assert!(
+        teardownn.contains("cap.free_ctxdma("),
+        "teardown must execute FreeCtxdma actions via the capability (Q5)"
+    );
+    assert!(
+        teardownn.contains("ampere_s2_clear_arena("),
+        "teardown must execute UnmapGmmu via plan-scoped clearing (Q5)"
+    );
+    assert!(
+        teardownn.contains("planner.free(handle).is_ok()"),
+        "teardown must check the slot free result (truthful counting)"
+    );
+    assert!(
+        !teardownn.contains("zero_arena"),
+        "teardown must never zero the whole shared arena (P2)"
     );
     assert!(
         AMPERE_RS.contains("pub caller_reserves:"),

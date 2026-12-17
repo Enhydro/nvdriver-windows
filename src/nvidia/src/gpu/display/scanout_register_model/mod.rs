@@ -38,7 +38,7 @@ use crate::gpu::gmmu_ga10x::{
 };
 use crate::gpu::gmmu_v3_model::{
     decode_dual_pde_v3, decode_pde_v3, decode_pte_v3, V3MapAttr, V3PageSize, V3PageTableBuilder,
-    V3PdeAperture, V3Pte,
+    V3PdeAperture, V3Pte, V3_MIN_ARENA_WORDS,
 };
 use crate::gpu::vram_vaspace_model::{
     ReserveKind, ReserveSpec, ScanoutAlloc, ScanoutArch, MAX_RESERVE_SET_ENTRIES,
@@ -47,6 +47,85 @@ use crate::gpu::vram_vaspace_model::{
 
 /// GMMU page granularity for the scanout backing.
 pub const PAGE_BYTES: u64 = 4096;
+
+/// Session S2 GMMU arena bound in bytes: the v3 builder minimum
+/// (`gmmu_v3_model::V3_MIN_ARENA_WORDS` u64 words = 4 KiB root +
+/// headroom for one mapped region) covers the v2 minimum
+/// (`gmmu_ga10x::TABLE_4K_WORDS` = 512 words) as well, so one
+/// session-sized coherent DMA arena serves both archs.
+pub const S2_ARENA_BYTES: usize = V3_MIN_ARENA_WORDS * 8;
+
+/// Opaque DXGK allocation handle validated as a caller-supplied
+/// DXGK-domain identity (e.g. `DXGKARG_SETVIDPNSOURCEADDRESS.hAllocation`
+/// / `DXGK_ALLOCATIONLIST.hDeviceSpecificAllocation`). The planner
+/// `ScanoutAlloc.id` domain is separate and is never mixed with this
+/// value. Field private: the only constructor is
+/// [`ValidatedAllocHandle::validate_caller_handle`], so a raw `u64`
+/// cannot be bound to a registration slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ValidatedAllocHandle {
+    dxgk_handle: u64,
+}
+
+/// Rejected construction of a [`ValidatedAllocHandle`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValidatedAllocHandleError {
+    ZeroHandle,
+}
+
+impl ValidatedAllocHandle {
+    /// Validate a raw caller-supplied DXGK allocation handle.
+    ///
+    /// Checks available in-tree today: nonzero (zero is the unbound
+    /// sentinel; S3 identity decode denies zero as unmapped), and the
+    /// caller's assertion that the value came from the DXGK
+    /// allocation object it validated.
+    ///
+    /// TODO(OPEN): actual DXGK handle-source validation — proving
+    /// the value came from the DXGK allocation being presented
+    /// (`DXGKARG_SETVIDPNSOURCEADDRESS.hAllocation` /
+    /// `DXGK_ALLOCATIONLIST.hDeviceSpecificAllocation`) rather than
+    /// a caller-invented number — needs the `dxgk.rs` allocation/
+    /// present caller context and is OPEN (FLIP-B3 intended caller;
+    /// do not guess handle-table semantics here).
+    pub fn validate_caller_handle(dxgk_handle: u64) -> Result<Self, ValidatedAllocHandleError> {
+        if dxgk_handle == 0 {
+            return Err(ValidatedAllocHandleError::ZeroHandle);
+        }
+        Ok(Self { dxgk_handle })
+    }
+
+    /// The opaque DXGK handle value (never a planner `alloc_id`).
+    pub const fn dxgk_handle(self) -> u64 {
+        self.dxgk_handle
+    }
+}
+
+/// Bind a validated DXGK allocation handle to a registration slot's
+/// identity: a raw `u64` cannot be bound (only [`ValidatedAllocHandle`]
+/// values exist via its constructor), and any duplicate bind refuses
+/// `AlreadyBound` (first bind wins).
+pub fn bind_dxgk_handle(
+    bound: &mut Option<ValidatedAllocHandle>,
+    handle: ValidatedAllocHandle,
+) -> Result<(), RegisterError> {
+    if bound.is_some() {
+        return Err(RegisterError::AlreadyBound);
+    }
+    *bound = Some(handle);
+    Ok(())
+}
+
+/// Step-5 registration identity: the bound validated DXGK allocation
+/// handle, or the distinct [`RegisterError::UnboundDxgkHandle`] deny
+/// when unbound. There is NO planner-id fallback — the DXGK handle
+/// domain and the planner `alloc_id` domain are never mixed.
+pub fn registration_alloc_id(handle: Option<ValidatedAllocHandle>) -> Result<u64, RegisterError> {
+    match handle {
+        Some(handle) => Ok(handle.dxgk_handle()),
+        None => Err(RegisterError::UnboundDxgkHandle),
+    }
+}
 
 /// Step 2/3 failures. Every variant fails closed; `CapabilityRefused`
 /// is the retained deny for the not-yet-ruled hardware boundaries
@@ -68,6 +147,10 @@ pub enum RegisterError {
     AlreadyBound,
     ZeroHandle,
     ZeroChannel,
+    /// Step-5 identity deny: no validated DXGK allocation handle is
+    /// bound to the slot. Distinct label (never a planner-id fallback;
+    /// the two identity domains are never mixed).
+    UnboundDxgkHandle,
     CapabilityRefused,
 }
 

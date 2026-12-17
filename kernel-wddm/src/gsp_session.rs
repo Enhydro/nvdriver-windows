@@ -44,7 +44,9 @@ use nv_win_core::gpu::{MmioAccess, ProbedIdentity};
 use nv_win_core::rmapi::{dispatch_escape_with_gsp, RmServer};
 
 mod ampere;
+mod ampere_s2_dispatch;
 mod ampere_s2_steps;
+mod ampere_s2_teardown;
 pub use ampere::AmpereBootError;
 
 /// Per-queue shared memory size (`256 KiB` = 1 header page + 63 ring pages of 4 KiB).
@@ -162,6 +164,34 @@ pub struct S2SlotState {
     pub alloc: nv_win_core::gpu::vram_vaspace_model::ScanoutAlloc,
     /// Steps 2-3 state (core S2SlotSteps; None until step 2 marks).
     pub steps: Option<nv_win_core::gpu::display::scanout_register_model::S2SlotSteps>,
+    /// Validated DXGK allocation handle bound to this slot for S3
+    /// identity decode (`None` = unbound: step 5 denies
+    /// `UnboundDxgkHandle` — never falls back to the planner id;
+    /// the future dxgk-side dispatch caller sets it via the seam in
+    /// `ampere_s2_dispatch.rs` — FLIP-B3 intended caller, runtime
+    /// source of the validated handle OPEN).
+    pub dxgk_handle:
+        Option<nv_win_core::gpu::display::scanout_register_model::ValidatedAllocHandle>,
+}
+
+/// Allocates the session S2 GMMU arena at the core bound
+/// (`scanout_register_model::S2_ARENA_BYTES`, sized for the v3
+/// builder minimum and therefore both archs) using the existing
+/// 32-bit-first fallback DMA mask precedent. Called lazily by the
+/// dispatch caller after the StaticScanout consult allows (not in
+/// session setup: dispatch is unreachable today, avoiding an eager
+/// 64 KiB coherent DMA allocation per session). Failure returns None
+/// (step 2 refuses fail-closed) — never a partial arena; `release_dma`
+/// frees any lazy allocation symmetrically.
+fn alloc_s2_arena() -> Option<DmaAllocation> {
+    let bytes = nv_win_core::gpu::display::scanout_register_model::S2_ARENA_BYTES;
+    // SAFETY: per DmaAllocation::alloc_coherent's # Safety contract
+    // (dma.rs): called at PASSIVE_LEVEL on the future dispatch path;
+    // size is the core arena bound (4 KiB page multiple).
+    unsafe {
+        DmaAllocation::alloc_coherent(bytes, 0xffff_ffff)
+            .or_else(|| DmaAllocation::alloc_coherent(bytes, DEFAULT_DMA_MAX_PHYS))
+    }
 }
 
 /// NonPagedPool-allocated coherent DMA state for an active live `GB202` GSP-RM session.

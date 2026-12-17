@@ -34,6 +34,7 @@ struct MockIo {
     install_ok: bool,
     alloc_ok: bool,
     bind_ok: bool,
+    alloc_handle: u32,
     alloc_calls: u32,
     bind_calls: u32,
     freed: u32,
@@ -47,6 +48,7 @@ impl MockIo {
             install_ok: false,
             alloc_ok: true,
             bind_ok: true,
+            alloc_handle: 0xBEEF_0001,
             ..Default::default()
         }
     }
@@ -73,7 +75,7 @@ impl S2StepIo for MockIo {
     ) -> Result<u32, RegisterError> {
         self.alloc_calls += 1;
         if self.alloc_ok {
-            Ok(0xBEEF_0001)
+            Ok(self.alloc_handle)
         } else {
             Err(RegisterError::CapabilityRefused)
         }
@@ -185,6 +187,98 @@ fn step2_builds_and_verifies_then_refuses_at_install() {
     }
     assert_eq!(steps.unwind_next(), Some(UnwindAction::UndoStep1));
     assert_eq!(steps.unwind_next(), None);
+}
+
+#[test]
+fn both_arch_map_happy_path_decode_verified() {
+    for arch in [ScanoutArch::Ampere, ScanoutArch::Blackwell] {
+        let alloc = fixture_alloc(arch);
+        let mut steps = S2SlotSteps::new();
+        let mut io = MockIo::refusing_install();
+        io.install_ok = true;
+        let mut arena = [0u64; 8192];
+        let mut writes = [V2Write {
+            offset: 0,
+            value: 0,
+        }; 512];
+        let scratch = match arch {
+            ScanoutArch::Ampere => WriteScratch::V2(&mut writes),
+            ScanoutArch::Blackwell => WriteScratch::V3(&mut writes),
+        };
+        step2_gmmu_map(
+            &mut io,
+            &mut steps,
+            &alloc,
+            arch,
+            FB_BASE,
+            VA,
+            &mut arena,
+            0x8000_0000,
+            scratch,
+        )
+        .expect("map happy path");
+        assert_eq!(io.installed_root, Some(0x8000_0000));
+        assert!(steps.map_verified, "walk-verify recorded before install");
+        let plan = steps.map.expect("plan marked");
+        verify_gmmu_map(&arena, 0x8000_0000, &plan).expect("both-arch decode verify");
+    }
+}
+
+#[test]
+fn refuse_before_write_leaves_arena_byte_identical() {
+    for arch in [ScanoutArch::Ampere, ScanoutArch::Blackwell] {
+        let alloc = fixture_alloc(arch);
+        for (phys_base, backing_va) in [
+            (FB_BASE, VA + 0x800),
+            (FB_BASE + TILE_SIZE, VA),
+            (FB_BASE, 0),
+        ] {
+            let mut steps = S2SlotSteps::new();
+            let mut io = MockIo::refusing_install();
+            let mut arena = [0xA5A5_5A5A_1234_5678u64; 512];
+            let before = arena;
+            let mut writes = [V3Write {
+                offset: 0,
+                value: 0,
+            }; 512];
+            let scratch = match arch {
+                ScanoutArch::Ampere => WriteScratch::V2(&mut writes),
+                ScanoutArch::Blackwell => WriteScratch::V3(&mut writes),
+            };
+            let result = step2_gmmu_map(
+                &mut io,
+                &mut steps,
+                &alloc,
+                arch,
+                phys_base,
+                backing_va,
+                &mut arena,
+                0x8000_0000,
+                scratch,
+            );
+            assert!(result.is_err(), "{arch:?} {phys_base:#x} {backing_va:#x}");
+            assert_eq!(arena, before, "refusal wrote arena bytes");
+            assert_eq!(steps.map, None, "refusal marked a plan");
+        }
+    }
+}
+
+#[test]
+fn step3_zero_alloc_handle_refuses_unmarked() {
+    let alloc = fixture_alloc(ScanoutArch::Ampere);
+    let mut steps = S2SlotSteps::new();
+    let mut io = MockIo::refusing_install();
+    io.alloc_handle = 0;
+    steps
+        .mark_mapped(plan_gmmu_map(&alloc, ScanoutArch::Ampere, FB_BASE, VA).unwrap())
+        .unwrap();
+    steps.mark_verified().unwrap();
+    assert_eq!(
+        step3_ctxdma_bind(&mut io, &mut steps, &alloc),
+        Err(RegisterError::ZeroHandle)
+    );
+    assert_eq!(io.bind_calls, 0, "zero handle must not bind");
+    assert_eq!(steps.ctxdma, None, "zero handle must not mark bound");
 }
 
 #[test]
@@ -1108,4 +1202,87 @@ fn attest_vga_and_inst_vram_are_required_kinds() {
     // a disjoint in-FB Other entry attests alongside exact kinds.
     let with_other = [exact[0], (ReserveKind::Other, 0x0100_0000, 0x0010_0000)];
     attest_reserve_set(&wpr_only, &with_other, true).expect("Other is generic-only");
+}
+
+#[test]
+fn s2_arena_bound_covers_v2_and_v3_minimums() {
+    assert_eq!(S2_ARENA_BYTES, V3_MIN_ARENA_WORDS * 8);
+    assert_eq!(S2_ARENA_BYTES % PAGE_BYTES as usize, 0);
+    let words = S2_ARENA_BYTES / 8;
+    assert!(words >= V3_MIN_ARENA_WORDS);
+    assert!(words >= crate::gpu::gmmu_ga10x::TABLE_4K_WORDS);
+    for arch in [ScanoutArch::Ampere, ScanoutArch::Blackwell] {
+        let mut arena = [0u64; S2_ARENA_BYTES / 8];
+        GmmuRegistrationSession::new(arch, &mut arena, 0x8000_0000)
+            .expect("core session fits the session arena bound");
+    }
+}
+
+#[test]
+fn validated_alloc_handle_refuses_zero_and_accepts_nonzero() {
+    assert_eq!(
+        ValidatedAllocHandle::validate_caller_handle(0),
+        Err(ValidatedAllocHandleError::ZeroHandle)
+    );
+    let validated =
+        ValidatedAllocHandle::validate_caller_handle(0xABCD_1234).expect("nonzero validates");
+    assert_eq!(validated.dxgk_handle(), 0xABCD_1234);
+}
+
+#[test]
+fn registration_identity_denies_unbound_without_planner_fallback() {
+    assert_eq!(
+        registration_alloc_id(None),
+        Err(RegisterError::UnboundDxgkHandle)
+    );
+    let bound = ValidatedAllocHandle::validate_caller_handle(0xABCD_1234).expect("validated");
+    let alloc_id = registration_alloc_id(Some(bound)).expect("bound handle resolves");
+    assert_eq!(alloc_id, 0xABCD_1234);
+    // S3 decode-match proof: a resident backing whose alloc_id is the
+    // bound DXGK identity resolves by that handle; a planner-domain
+    // id never substitutes when the slot is unbound (None denies).
+    let timing = crate::gpu::display::flip_chain_model::FlipTiming {
+        active_width: 64,
+        active_height: 64,
+        htotal: 80,
+        vtotal: 70,
+        vactive: 64,
+        pixel_clock_khz: 25_000,
+    };
+    let mut chain =
+        crate::gpu::display::flip_chain_model::FlipChain::new(0, 2, timing).expect("chain");
+    chain
+        .register_buffer(
+            0,
+            crate::gpu::display::scanout_backing::ScanoutBacking {
+                alloc_id,
+                gpu_va: VA,
+                pa: FB_BASE,
+                size_bytes: TILE_SIZE,
+                pitch_bytes: 256,
+                format: PresentFormat::B8G8R8A8,
+            },
+        )
+        .expect("register");
+    chain.note_buffer_resident(0, true).expect("resident");
+    assert_eq!(chain.decode_allocation_handle(alloc_id), Ok(0));
+    assert_eq!(chain.decode_allocation(alloc_id, VA), Ok(0));
+    assert_eq!(
+        chain.decode_allocation_handle(7),
+        Err(crate::gpu::display::flip_chain_model::FlipChainError::BufferNotRegistered)
+    );
+}
+
+#[test]
+fn handle_binding_refuses_duplicate() {
+    let mut bound = None;
+    let first = ValidatedAllocHandle::validate_caller_handle(11).expect("validated");
+    bind_dxgk_handle(&mut bound, first).expect("bind");
+    assert_eq!(bound.map(|h| h.dxgk_handle()), Some(11));
+    let second = ValidatedAllocHandle::validate_caller_handle(12).expect("validated");
+    assert_eq!(
+        bind_dxgk_handle(&mut bound, second),
+        Err(RegisterError::AlreadyBound)
+    );
+    assert_eq!(bound.map(|h| h.dxgk_handle()), Some(11));
 }
