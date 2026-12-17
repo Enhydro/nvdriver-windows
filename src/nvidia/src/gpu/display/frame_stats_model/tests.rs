@@ -194,3 +194,131 @@ fn u64_high_bits_do_not_mark_wrap_without_low32_wrap() {
     assert_eq!(next.stats.present_refresh_count, 6);
     assert_eq!(next.stats.sync_refresh_count, 7);
 }
+
+#[test]
+fn stats_feed_starts_zeroed_and_input_is_pure_copy() {
+    let feed = StatsFeed::new();
+    assert_eq!(feed, StatsFeed::default());
+    assert_eq!(feed.committed_presents(), 0);
+    let inp = feed.input(9);
+    assert_eq!(inp.mode_epoch, 9);
+    assert_eq!(inp.present_count, 0);
+    assert_eq!(inp.present_refresh_count, 0);
+    assert_eq!(inp.sync_refresh_count, 0);
+    assert_eq!(inp.sync_qpc_time, 0);
+    // Reading the feed never advances it.
+    assert_eq!(feed, StatsFeed::new());
+}
+
+#[test]
+fn stats_feed_note_flipped_advances_only_present_fields() {
+    let mut feed = StatsFeed::new();
+    feed.note_sync_sample(100, 5000).unwrap();
+    feed.note_flipped(200).unwrap();
+    assert_eq!(feed.committed_presents(), 1);
+    let inp = feed.input(1);
+    assert_eq!(inp.present_count, 1);
+    assert_eq!(inp.present_refresh_count, 200);
+    // Sync fields untouched by note_flipped.
+    assert_eq!(inp.sync_refresh_count, 100);
+    assert_eq!(inp.sync_qpc_time, 5000);
+}
+
+#[test]
+fn stats_feed_note_sync_sample_advances_only_sync_fields() {
+    let mut feed = StatsFeed::new();
+    feed.note_flipped(50).unwrap();
+    feed.note_sync_sample(60, 1234).unwrap();
+    let inp = feed.input(2);
+    assert_eq!(inp.present_count, 1);
+    assert_eq!(inp.present_refresh_count, 50);
+    assert_eq!(inp.sync_refresh_count, 60);
+    assert_eq!(inp.sync_qpc_time, 1234);
+}
+
+#[test]
+fn stats_feed_refuses_backwards_flipped_without_state_change() {
+    let mut feed = StatsFeed::new();
+    feed.note_flipped(10).unwrap();
+    let before = feed;
+    assert_eq!(feed.note_flipped(9), Err(FrameStatsError::NonMonotonic));
+    assert_eq!(feed, before);
+    // Equal refresh count is monotonic (same-tick batch).
+    feed.note_flipped(10).unwrap();
+    assert_eq!(feed.committed_presents(), 2);
+}
+
+#[test]
+fn stats_feed_refuses_backwards_sync_refresh_or_qpc_without_state_change() {
+    let mut feed = StatsFeed::new();
+    feed.note_sync_sample(10, 100).unwrap();
+    let before = feed;
+    assert_eq!(
+        feed.note_sync_sample(9, 100),
+        Err(FrameStatsError::NonMonotonic)
+    );
+    assert_eq!(feed, before);
+    assert_eq!(
+        feed.note_sync_sample(10, 99),
+        Err(FrameStatsError::NonMonotonic)
+    );
+    assert_eq!(feed, before);
+    assert_eq!(
+        feed.note_sync_sample(9, 99),
+        Err(FrameStatsError::NonMonotonic)
+    );
+    assert_eq!(feed, before);
+}
+
+#[test]
+fn stats_feed_input_after_k_flips_has_low32_present_count_k() {
+    let mut feed = StatsFeed::new();
+    for k in 1..=5u64 {
+        feed.note_flipped(k * 10).unwrap();
+        let inp = feed.input(7);
+        assert_eq!(inp.present_count, k);
+        assert_eq!(inp.present_count as u32, k as u32);
+        assert_eq!(inp.mode_epoch, 7);
+    }
+}
+
+#[test]
+fn stats_feed_epoch_change_reports_disjoint() {
+    let mut feed = StatsFeed::new();
+    let mut model = FrameStatsModel::new();
+    feed.note_flipped(1).unwrap();
+    let first = model.snapshot(feed.input(1)).unwrap();
+    assert!(first.disjoint);
+    feed.note_flipped(2).unwrap();
+    let second = model.snapshot(feed.input(1)).unwrap();
+    assert!(!second.disjoint);
+    // A new epoch makes the next snapshot disjoint even when feed values
+    // stay monotonic.
+    feed.note_flipped(3).unwrap();
+    let changed = model.snapshot(feed.input(2)).unwrap();
+    assert!(changed.disjoint);
+    assert_eq!(changed.stats.present_count, 3);
+}
+
+#[test]
+fn stats_feed_u32_wrap_through_feed_values_is_disjoint_once() {
+    let mut feed = StatsFeed::new();
+    let mut model = FrameStatsModel::new();
+    // Drive committed_presents to u32::MAX by using the refresh counter
+    // near the wrap boundary for the present/model fields.
+    let base = u64::from(u32::MAX);
+    feed.note_flipped(base).unwrap();
+    let first = model.snapshot(feed.input(1)).unwrap();
+    assert!(first.disjoint);
+    assert_eq!(first.stats.present_refresh_count, u32::MAX);
+
+    feed.note_flipped(base + 1).unwrap();
+    let wrapped = model.snapshot(feed.input(1)).unwrap();
+    assert!(wrapped.disjoint);
+    assert_eq!(wrapped.stats.present_refresh_count, 0);
+
+    feed.note_flipped(base + 2).unwrap();
+    let after = model.snapshot(feed.input(1)).unwrap();
+    assert!(!after.disjoint);
+    assert_eq!(after.stats.present_refresh_count, 1);
+}

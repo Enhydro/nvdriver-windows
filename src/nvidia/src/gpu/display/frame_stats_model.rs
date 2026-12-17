@@ -194,6 +194,85 @@ impl FrameStatsModel {
     }
 }
 
+/// Hardware-sourced feed for [`FrameStatsModel`] (P1, spec §3.2).
+///
+/// Every field is caller-supplied evidence; the feed has no clock and never
+/// increments a counter on its own. `note_flipped` records one real flip-chain
+/// `Flipped` completion (the only production source is
+/// `on_hardware_vblank`), and `note_sync_sample` records one scheduler QPC
+/// sample. Each stream is independently monotonic: a backwards value is
+/// refused fail-closed (`Err(FrameStatsError::NonMonotonic)`) and leaves the
+/// feed unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct StatsFeed {
+    /// Flipped completions only (`Flipped`, never `Cancelled`/`FailedHonest`).
+    committed_presents: u64,
+    /// Hardware refresh count at the last `Flipped` completion.
+    last_present_refresh: u64,
+    /// Hardware refresh count at the last QPC sample.
+    sync_refresh: u64,
+    /// QPC ticks at that sample.
+    last_sync_qpc: u64,
+}
+
+impl StatsFeed {
+    /// Fresh feed: zero presents, zero samples.
+    pub const fn new() -> Self {
+        Self {
+            committed_presents: 0,
+            last_present_refresh: 0,
+            sync_refresh: 0,
+            last_sync_qpc: 0,
+        }
+    }
+
+    /// One `Flipped` completion at hardware refresh count `refresh_count`.
+    ///
+    /// Does not touch the sync fields. A backwards refresh count is refused
+    /// and leaves the feed unchanged.
+    pub fn note_flipped(&mut self, refresh_count: u64) -> Result<(), FrameStatsError> {
+        if refresh_count < self.last_present_refresh {
+            return Err(FrameStatsError::NonMonotonic);
+        }
+        self.committed_presents = self.committed_presents.saturating_add(1);
+        self.last_present_refresh = refresh_count;
+        Ok(())
+    }
+
+    /// Scheduler QPC sample at hardware refresh `refresh_count`.
+    ///
+    /// Does not touch the present fields. A backwards refresh count or QPC
+    /// value is refused and leaves the feed unchanged.
+    pub fn note_sync_sample(
+        &mut self,
+        refresh_count: u64,
+        qpc_time: u64,
+    ) -> Result<(), FrameStatsError> {
+        if refresh_count < self.sync_refresh || qpc_time < self.last_sync_qpc {
+            return Err(FrameStatsError::NonMonotonic);
+        }
+        self.sync_refresh = refresh_count;
+        self.last_sync_qpc = qpc_time;
+        Ok(())
+    }
+
+    /// Number of committed `Flipped` presents observed by this feed.
+    pub const fn committed_presents(&self) -> u64 {
+        self.committed_presents
+    }
+
+    /// Pure copy of the current feed values stamped with `mode_epoch`.
+    pub const fn input(&self, mode_epoch: u64) -> FrameStatsInput {
+        FrameStatsInput {
+            mode_epoch,
+            present_count: self.committed_presents,
+            present_refresh_count: self.last_present_refresh,
+            sync_refresh_count: self.sync_refresh,
+            sync_qpc_time: self.last_sync_qpc,
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "frame_stats_model/tests.rs"]
 mod tests;

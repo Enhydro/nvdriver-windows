@@ -9641,6 +9641,141 @@ fn fuzz_frame_stats_model_contract_and_replay() {
     }
 }
 
+/// Seeded fuzz for `StatsFeed` + `FrameStatsModel` sequences (WI-1 §3.4):
+/// random `note_flipped` / `note_sync_sample` / `snapshot` steps with
+/// epoch bumps and u32-wrap crossings. Asserts no panic, feed rejection
+/// leaves state unchanged, counters never decrease within an epoch
+/// unless disjoint, `sync_gpu_time == 0`, and deterministic replay.
+#[test]
+fn fuzz_stats_feed_and_snapshot_sequences() {
+    use nv_win_core::gpu::display::frame_stats_model::{
+        FrameStatsError, FrameStatsInput, FrameStatsModel, StatsFeed, SYNC_GPU_TIME,
+    };
+
+    fn run_once(seed: u64) -> Vec<u64> {
+        let mut rng = XorShift::new(seed | 1);
+        let mut feed = StatsFeed::new();
+        let mut model = FrameStatsModel::new();
+        let mut epoch = 1u64;
+        let mut last_sample: Option<FrameStatsInput> = None;
+        let mut log = Vec::new();
+        for _ in 0..300 {
+            match rng.below(10) {
+                0..=2 => {
+                    let cur = feed.input(epoch);
+                    let last_refresh = cur.present_refresh_count;
+                    let step = rng.below(4) as u64;
+                    let refresh = if step == 0 && last_refresh > 0 {
+                        last_refresh - 1
+                    } else if step == 0 {
+                        0
+                    } else {
+                        last_refresh.saturating_add(step)
+                    };
+                    let before = feed;
+                    let res = feed.note_flipped(refresh);
+                    if refresh < last_refresh {
+                        assert_eq!(res, Err(FrameStatsError::NonMonotonic));
+                        assert_eq!(feed, before);
+                        log.push(0xF11E_0001);
+                    } else {
+                        assert_eq!(res, Ok(()));
+                        assert_eq!(feed.committed_presents(), before.committed_presents() + 1);
+                    }
+                }
+                3..=5 => {
+                    let cur = feed.input(epoch);
+                    let last_r = cur.sync_refresh_count;
+                    let last_q = cur.sync_qpc_time;
+                    let back_r = rng.below(5) == 0 && last_r > 0;
+                    let back_q = rng.below(5) == 0 && last_q > 0;
+                    let refresh = if back_r {
+                        last_r - 1
+                    } else {
+                        last_r.saturating_add(rng.below(3) as u64)
+                    };
+                    let qpc = if back_q {
+                        last_q - 1
+                    } else {
+                        last_q.saturating_add(rng.below(1024) as u64)
+                    };
+                    let before = feed;
+                    let res = feed.note_sync_sample(refresh, qpc);
+                    if refresh < last_r || qpc < last_q {
+                        assert_eq!(res, Err(FrameStatsError::NonMonotonic));
+                        assert_eq!(feed, before);
+                        log.push(0xF11E_0002);
+                    } else {
+                        assert_eq!(res, Ok(()));
+                    }
+                }
+                6 => {
+                    epoch = epoch.wrapping_add(1);
+                    log.push(epoch);
+                }
+                7 => {
+                    // Jump across the u32 boundary in present refresh/count.
+                    let cur = feed.input(epoch);
+                    let target = u64::from(u32::MAX) + (rng.below(4) as u64) + 1;
+                    let refresh = if cur.present_refresh_count <= target {
+                        target
+                    } else {
+                        cur.present_refresh_count
+                    };
+                    let before = feed;
+                    assert_eq!(feed.note_flipped(refresh), Ok(()));
+                    assert_eq!(feed.committed_presents(), before.committed_presents() + 1);
+                }
+                _ => {
+                    let inp = feed.input(epoch);
+                    let before = model;
+                    match model.snapshot(inp) {
+                        Ok(snap) => {
+                            assert_eq!(snap.stats.sync_gpu_time, SYNC_GPU_TIME);
+                            assert_eq!(snap.stats.present_count, inp.present_count as u32);
+                            assert_eq!(
+                                snap.stats.present_refresh_count,
+                                inp.present_refresh_count as u32
+                            );
+                            assert_eq!(
+                                snap.stats.sync_refresh_count,
+                                inp.sync_refresh_count as u32
+                            );
+                            assert_eq!(snap.stats.sync_qpc_time, inp.sync_qpc_time);
+                            if let Some(prev) = last_sample {
+                                if prev.mode_epoch == inp.mode_epoch && !snap.disjoint {
+                                    assert!(inp.present_count >= prev.present_count);
+                                    assert!(
+                                        inp.present_refresh_count >= prev.present_refresh_count
+                                    );
+                                    assert!(inp.sync_refresh_count >= prev.sync_refresh_count);
+                                    assert!(inp.sync_qpc_time >= prev.sync_qpc_time);
+                                }
+                            }
+                            last_sample = Some(inp);
+                            log.push(u64::from(snap.stats.present_count));
+                            log.push(u64::from(snap.disjoint));
+                        }
+                        Err(err) => {
+                            assert_eq!(err, FrameStatsError::NonMonotonic);
+                            assert_eq!(model, before);
+                            log.push(0xDEAD_BEEF);
+                        }
+                    }
+                }
+            }
+        }
+        log
+    }
+
+    for seed in [1u64, 0x51A7_0002, 0xF00D_BEEF, 0x1234_5678_9ABC_DEF0] {
+        let a = run_once(seed);
+        let b = run_once(seed);
+        assert_eq!(a, b, "stats feed replay must be deterministic");
+        assert!(!a.is_empty());
+    }
+}
+
 /// R4 differential: `tdr_recovery::clamp_last_aborted_fence` against
 /// an independent wrapping-distance reference over randomized serial
 /// windows (including windows straddling the u32 wrap). Reference:
