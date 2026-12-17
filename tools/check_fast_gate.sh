@@ -100,6 +100,7 @@ matches_changed() {
 
 if [[ ${#CHANGED[@]} -eq 0 ]]; then
     echo "=== [FAST-GATE] touched audits: no changed files vs $BASE ==="
+    echo "=== [FAST-GATE] PASS (base=$BASE, changed=0) ==="
     exit 0
 fi
 
