@@ -1,0 +1,123 @@
+{
+  "gaps": [
+    {
+      "detail": "alloc_size = ((info.size as u64) + 0xfff) & !0xfff;",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_create_allocation",
+      "kind": "escape_f4_unchecked_round"
+    },
+    {
+      "detail": "alloc_size = ((u64::from(w[5]) * u64::from(w[3])).max(0x1000) + 0xfff) & !0xfff;",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_create_allocation",
+      "kind": "escape_f4_unchecked_round"
+    },
+    {
+      "detail": "alloc_size = (raw_sz + 0xfff) & !0xfff;",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_create_allocation",
+      "kind": "escape_f4_unchecked_round"
+    },
+    {
+      "detail": "alloc_size = (u64::from(bytes) + 0xfff) & !0xfff;",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_create_allocation",
+      "kind": "escape_f4_unchecked_round"
+    },
+    {
+      "detail": "core::ptr::copy_nonoverlapping(",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_escape",
+      "kind": "escape_f1_raw_copy"
+    },
+    {
+      "detail": "core::ptr::copy_nonoverlapping(#2",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_escape",
+      "kind": "escape_f1_raw_copy"
+    },
+    {
+      "detail": "core::ptr::copy_nonoverlapping(#3",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_escape",
+      "kind": "escape_f1_raw_copy"
+    },
+    {
+      "detail": "core::ptr::copy_nonoverlapping(#4",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_escape",
+      "kind": "escape_f1_raw_copy"
+    },
+    {
+      "detail": "core::ptr::copy_nonoverlapping(ea as *const u8, entry.as_mut_ptr(), 28);",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_escape",
+      "kind": "escape_f1_raw_copy"
+    },
+    {
+      "detail": "core::ptr::copy_nonoverlapping(entry.as_ptr(), ea as *mut u8, 28);",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_escape",
+      "kind": "escape_f1_raw_copy"
+    },
+    {
+      "detail": "core::ptr::copy_nonoverlapping(eslice.as_ptr(), gr_uptr as *mut u8, bytes)",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_escape",
+      "kind": "escape_f1_raw_copy"
+    },
+    {
+      "detail": "core::ptr::copy_nonoverlapping(gr_uptr as *const u8, eslice.as_mut_ptr(), bytes)",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_escape",
+      "kind": "escape_f1_raw_copy"
+    },
+    {
+      "detail": "core::ptr::copy_nonoverlapping(params_uptr as *const u8, h.as_mut_ptr(), 16)",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_escape",
+      "kind": "escape_f1_raw_copy"
+    },
+    {
+      "detail": "core::ptr::copy_nonoverlapping(params_uptr as *const u8, hdr16.as_mut_ptr(), 16)",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_escape",
+      "kind": "escape_f1_raw_copy"
+    },
+    {
+      "detail": "let ea = uptr.wrapping_add((i * 28) as u64);",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_escape",
+      "kind": "escape_f1_wrapping_add"
+    },
+    {
+      "detail": "(raw + 0xfff) & !0xfff",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_open_allocation",
+      "kind": "escape_f4_unchecked_round"
+    },
+    {
+      "detail": "success_without_programming",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_set_target_analog_copy_protection",
+      "kind": "analog_copy_protection_claim"
+    },
+    {
+      "detail": "authenticated_true",
+      "file": "src/nvidia/src/gpu/display/hdcp.rs",
+      "fn": "authenticate_head",
+      "kind": "hdcp_opm_claim"
+    },
+    {
+      "detail": "encryption_enabled_true",
+      "file": "src/nvidia/src/gpu/display/hdcp.rs",
+      "fn": "authenticate_head",
+      "kind": "hdcp_opm_claim"
+    }
+  ],
+  "limits": {
+    "synthetic_event_baseline_max": 0,
+    "synthetic_vblank_allowlist_max": 1
+  },
+  "version": 1
+}

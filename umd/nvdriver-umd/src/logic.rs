@@ -9,6 +9,9 @@
 //! Only rows marked required on that page are set. Optional rows are left clear.
 //! Typed-UAV and video-processor bits are omitted: their `D3D11_FORMAT_SUPPORT` positions were
 //! not taken from a fetched page (**UNVERIFIED** encoding, not a claim that the capability is absent).
+//! The honest-empty video-processor caps model lives in `crate::video_processor` (impl24) and its
+//! pure stream validator lives in core `gpu::video_processor_model` (W6); video-processor format
+//! bits stay clear here until a real execution path exists (caps-last rule).
 
 use crate::abi::{DXGI_ERROR_UNSUPPORTED, E_INVALIDARG, S_OK};
 

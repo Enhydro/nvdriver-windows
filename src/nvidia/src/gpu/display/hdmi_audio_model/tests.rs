@@ -1,4 +1,12 @@
 //! Tests for `hdmi_audio_model` (`[A]` hand-built vectors, no VM/H).
+use super::super::color_cursor_model::{
+    validate_hdr_metadata_blob_for_sink, SinkHdrSupport as ColorSinkHdrSupport,
+};
+use super::super::edid::EdidError;
+use super::super::hdr_static_model::{
+    decode_edid_hdr_info, decode_hdr_static_metadata_block, ColorimetryInfo, HdrStaticError,
+    HdrStaticInfo, SinkHdrInfo,
+};
 use super::*;
 
 fn avi_1080p() -> AviParams {
@@ -122,7 +130,20 @@ fn eld_round_trip() {
     assert!(sads[0].is_lpcm());
     assert_eq!(sads[1].format_code, 2);
     assert_eq!(sads[1].max_channels, 6);
+    // CONTENT_PROTECTION_SPEC E1: this driver enables no HDCP link,
+    // so the ELD must not assert support_hdcp; for_kmd hard-forces false.
     let inputs = EldInputs::for_kmd(3, EldConnector::DisplayPort, false, 0x00000f, n);
+    assert_eq!(
+        inputs,
+        EldInputs {
+            cea_edid_ver: 3,
+            connector: EldConnector::DisplayPort,
+            support_hdcp: false,
+            support_ai: false,
+            speaker_bitmap24: 0x00000f,
+            sad_count: n,
+        }
+    );
     let mut eld = EldBuffer {
         bytes: [0u8; ELD_BUFFER_SIZE],
         len: 0,
@@ -130,6 +151,7 @@ fn eld_round_trip() {
     let len = encode_eld(&inputs, &sads, b"TEST-MON", &mut eld).unwrap();
     assert_eq!(len % 4, 0);
     assert!(len <= ELD_BUFFER_SIZE);
+    // Header byte 3 bit 3 is support_hdcp; stays clear with honest input.
     assert_eq!(eld.bytes[3] & 0x08, 0, "KMD ELD must never claim HDCP");
     let summary = decode_eld_summary(&eld.bytes[..len]).unwrap();
     assert_eq!(summary.version, ELD_VERSION);
@@ -482,6 +504,86 @@ fn eddc_segments_and_determinism() {
     assert!(EddcReader::new(0).next_op().is_none());
 }
 
+fn sink_info(pq: bool, sm1: bool, bt2020: bool) -> SinkHdrInfo {
+    SinkHdrInfo {
+        hdr_static: Some(HdrStaticInfo {
+            eotf_pq: pq,
+            static_metadata_type1: sm1,
+            ..HdrStaticInfo::NONE
+        }),
+        colorimetry: if bt2020 {
+            Some(ColorimetryInfo {
+                bt2020_rgb: true,
+                ..ColorimetryInfo::NONE
+            })
+        } else {
+            None
+        },
+    }
+}
+
+fn sink_from_decode(result: Result<SinkHdrInfo, HdrStaticError>) -> SinkHdrSupport {
+    match result {
+        Ok(info) => SinkHdrSupport::from_sink_hdr_info(&info),
+        Err(_) => SinkHdrSupport::denied(),
+    }
+}
+
+#[test]
+fn sink_hdr_support_constructor_preserves_hdr10_static_gate() {
+    assert_eq!(
+        SinkHdrSupport::from_sink_hdr_info(&SinkHdrInfo::NONE),
+        SinkHdrSupport::denied()
+    );
+    // PQ without Static Metadata Type 1 is not HDR10-static.
+    let pq_only = sink_info(true, false, false);
+    assert!(!pq_only.supports_hdr10_static());
+    assert_eq!(
+        SinkHdrSupport::from_sink_hdr_info(&pq_only),
+        SinkHdrSupport::denied()
+    );
+    let pq_sm1 = sink_info(true, true, false);
+    assert!(SinkHdrSupport::from_sink_hdr_info(&pq_sm1).hdr10_static);
+    let pq_sm1_bt2020 = sink_info(true, true, true);
+    assert!(pq_sm1_bt2020.supports_hdr10_static());
+    assert!(pq_sm1_bt2020.supports_hdr10_output());
+    assert!(SinkHdrSupport::from_sink_hdr_info(&pq_sm1_bt2020).hdr10_static);
+    // SM1 alone cannot claim PQ.
+    assert_eq!(
+        SinkHdrSupport::from_sink_hdr_info(&sink_info(false, true, true)),
+        SinkHdrSupport::denied()
+    );
+}
+
+#[test]
+fn sink_hdr_support_every_decode_error_denies() {
+    let errors = [
+        HdrStaticError::ShortBuffer { offset: 0 },
+        HdrStaticError::Edid(EdidError::BadChecksum { block: 0 }),
+        HdrStaticError::BadCta { offset: 0 },
+        HdrStaticError::BadChecksum,
+        HdrStaticError::BadRevision { revision: 2 },
+        HdrStaticError::BadDataBlock { offset: 4 },
+        HdrStaticError::BadExtendedTag { offset: 0 },
+        HdrStaticError::BadLength { offset: 0, len: 2 },
+        HdrStaticError::ReservedBitsSet { offset: 1 },
+        HdrStaticError::InconsistentLuminance,
+        HdrStaticError::DuplicateBlock { offset: 4 },
+    ];
+    for err in errors {
+        assert_eq!(
+            sink_from_decode(Err(err)),
+            SinkHdrSupport::denied(),
+            "{err:?}"
+        );
+    }
+    // A real malformed EDID decode also fails closed to denied().
+    assert_eq!(
+        sink_from_decode(decode_edid_hdr_info(&[])),
+        SinkHdrSupport::denied()
+    );
+}
+
 fn drm_for_eotf(eotf: u8) -> DrmParams {
     DrmParams {
         eotf,
@@ -527,6 +629,220 @@ fn drm_rejected_when_sink_declares_no_hdr() {
     assert_eq!(
         encode_drm_for_sink(&bad, hdr),
         Err(InfoFrameError::BadPayload)
+    );
+}
+
+fn hdr10_info_from_cvs(max: Option<u8>, frame: Option<u8>, min: Option<u8>) -> HdrStaticInfo {
+    HdrStaticInfo {
+        eotf_pq: true,
+        static_metadata_type1: true,
+        desired_content_max_luminance: max,
+        desired_content_max_frame_average_luminance: frame,
+        desired_content_min_luminance: min,
+        ..HdrStaticInfo::NONE
+    }
+}
+
+fn decode_hdr10_block(max: Option<u8>, frame: Option<u8>, min: Option<u8>) -> HdrStaticInfo {
+    let mut body = [0x06u8, 0x04, 0x01, 0, 0, 0];
+    let len = if max.is_some() { 6 } else { 3 };
+    if let Some(m) = max {
+        body[3] = m;
+    }
+    if let Some(f) = frame {
+        body[4] = f;
+    }
+    if let Some(n) = min {
+        body[5] = n;
+    }
+    decode_hdr_static_metadata_block(&body[..len]).unwrap()
+}
+
+#[test]
+fn cv_to_cd_m2_exact_powers_and_fixed_integer_math() {
+    assert_eq!(cv_to_cd_m2(0), 50);
+    assert_eq!(cv_to_cd_m2(32), 100);
+    assert_eq!(cv_to_cd_m2(64), 200);
+    assert_eq!(cv_to_cd_m2(96), 400);
+    assert_eq!(cv_to_cd_m2(128), 800);
+    assert_eq!(cv_to_cd_m2(160), 1600);
+    assert_eq!(cv_to_cd_m2(192), 3200);
+    assert_eq!(cv_to_cd_m2(224), 6400);
+    // Max code is monotonic and fits u16 cd/m^2; min CV=255 then
+    // saturates the u16 0.0001-cd/m^2 field and must reject.
+    let max_code = cv_to_cd_m2(255);
+    assert!(max_code > 12_000 && max_code < 13_000, "{max_code}");
+    assert_eq!(isqrt_u64(0), 0);
+    assert_eq!(isqrt_u64(1), 1);
+    assert_eq!(isqrt_u64(15), 3);
+    assert_eq!(isqrt_u64(16), 4);
+    assert_eq!(isqrt_u64(65025), 255);
+}
+
+#[test]
+fn drm_golden_path_decode_sink_gate_encode_bytes() {
+    const PRIMARIES: [u16; 6] = [34000, 16000, 13250, 34500, 7500, 3000];
+    const WHITE: [u16; 2] = [15635, 16450];
+    struct DrmGolden {
+        max: Option<u8>,
+        frame: Option<u8>,
+        min: Option<u8>,
+        exp_max: u16,
+        exp_min: u16,
+        exp_bytes: [u8; 30],
+    }
+    let goldens = [
+        DrmGolden {
+            max: None,
+            frame: None,
+            min: None,
+            exp_max: 0,
+            exp_min: 0,
+            exp_bytes: [
+                135, 1, 26, 14, 1, 0, 208, 132, 128, 62, 194, 51, 196, 134, 76, 29, 184, 11, 19,
+                61, 66, 64, 0, 0, 0, 0, 0, 0, 0, 0,
+            ],
+        },
+        DrmGolden {
+            max: Some(64),
+            frame: Some(32),
+            min: Some(255),
+            exp_max: 200,
+            exp_min: 20000,
+            exp_bytes: [
+                135, 1, 26, 216, 1, 0, 208, 132, 128, 62, 194, 51, 196, 134, 76, 29, 184, 11, 19,
+                61, 66, 64, 200, 0, 32, 78, 0, 0, 0, 0,
+            ],
+        },
+        DrmGolden {
+            max: Some(128),
+            frame: Some(64),
+            min: Some(51),
+            exp_max: 800,
+            exp_min: 3200,
+            exp_bytes: [
+                135, 1, 26, 95, 1, 0, 208, 132, 128, 62, 194, 51, 196, 134, 76, 29, 184, 11, 19,
+                61, 66, 64, 32, 3, 128, 12, 0, 0, 0, 0,
+            ],
+        },
+        DrmGolden {
+            max: Some(192),
+            frame: Some(128),
+            min: Some(102),
+            exp_max: 3200,
+            exp_min: 51200,
+            exp_bytes: [
+                135, 1, 26, 186, 1, 0, 208, 132, 128, 62, 194, 51, 196, 134, 76, 29, 184, 11, 19,
+                61, 66, 64, 128, 12, 0, 200, 0, 0, 0, 0,
+            ],
+        },
+    ];
+    for g in goldens {
+        let info = decode_hdr10_block(g.max, g.frame, g.min);
+        let sink = SinkHdrInfo {
+            hdr_static: Some(info),
+            colorimetry: Some(ColorimetryInfo {
+                bt2020_rgb: true,
+                ..ColorimetryInfo::NONE
+            }),
+        };
+        // Model-typed HDR10 blob (layout OQ-5, never parsed by the gate).
+        let blob = [0x01u8];
+        let color_sink = ColorSinkHdrSupport::from_sink_hdr_info(&sink);
+        assert_eq!(
+            validate_hdr_metadata_blob_for_sink(&blob, color_sink),
+            Ok(())
+        );
+        let drm = drm_params_from_hdr10(&info, PRIMARIES, WHITE).unwrap();
+        assert_eq!(drm.max_luminance, g.exp_max);
+        assert_eq!(drm.min_luminance, g.exp_min);
+        assert_eq!(drm.eotf, 1);
+        assert_eq!(drm.metadata_type, 0);
+        let hdmi_sink = SinkHdrSupport::from_sink_hdr_info(&sink);
+        let packet = encode_drm_for_sink(&drm, hdmi_sink).unwrap();
+        assert_eq!(packet.len, 30);
+        assert_eq!(&packet.bytes[..30], &g.exp_bytes);
+        assert!(verify_infoframe(&packet));
+    }
+}
+
+#[test]
+fn drm_rejects_sdr_hlg_and_inconsistent_or_bad_primaries() {
+    const PRIMARIES: [u16; 6] = [34000, 16000, 13250, 34500, 7500, 3000];
+    const WHITE: [u16; 2] = [15635, 16450];
+    // SDR sink: gate rejects the blob before any encode, and the
+    // conversion refuses non-HDR10-static info.
+    assert_eq!(
+        validate_hdr_metadata_blob_for_sink(
+            &[0x01],
+            ColorSinkHdrSupport::from_sink_hdr_info(&SinkHdrInfo::NONE)
+        ),
+        Err(super::super::color_cursor_model::HdrMetadataError::UnsupportedBySink)
+    );
+    assert_eq!(
+        encode_drm_for_sink(
+            &drm_params_from_hdr10(
+                &hdr10_info_from_cvs(Some(128), None, None),
+                PRIMARIES,
+                WHITE
+            )
+            .unwrap(),
+            SinkHdrSupport::from_sink_hdr_info(&SinkHdrInfo::NONE)
+        ),
+        Err(InfoFrameError::UnsupportedBySink)
+    );
+    let non_hdr10 = [
+        HdrStaticInfo::NONE,
+        HdrStaticInfo {
+            eotf_pq: true,
+            ..HdrStaticInfo::NONE
+        },
+        HdrStaticInfo {
+            static_metadata_type1: true,
+            ..HdrStaticInfo::NONE
+        },
+        HdrStaticInfo {
+            eotf_hlg: true,
+            static_metadata_type1: true,
+            ..HdrStaticInfo::NONE
+        },
+        HdrStaticInfo {
+            eotf_hlg: true,
+            ..hdr10_info_from_cvs(Some(128), None, None)
+        },
+    ];
+    for info in non_hdr10 {
+        assert_eq!(
+            drm_params_from_hdr10(&info, PRIMARIES, WHITE),
+            Err(HdrWireError::NotHdr10Static)
+        );
+    }
+    let bad_prim = [50_001, 0, 0, 0, 0, 0];
+    let ok = hdr10_info_from_cvs(Some(128), None, None);
+    assert_eq!(
+        drm_params_from_hdr10(&ok, bad_prim, WHITE),
+        Err(HdrWireError::BadPrimaries)
+    );
+    assert_eq!(
+        drm_params_from_hdr10(&ok, PRIMARIES, [0, 50_001]),
+        Err(HdrWireError::BadPrimaries)
+    );
+    let bad_max = hdr10_info_from_cvs(None, None, Some(51));
+    assert_eq!(
+        drm_params_from_hdr10(&bad_max, PRIMARIES, WHITE),
+        Err(HdrWireError::LuminanceInconsistent)
+    );
+    let bad_frame = hdr10_info_from_cvs(Some(64), Some(65), None);
+    assert_eq!(
+        drm_params_from_hdr10(&bad_frame, PRIMARIES, WHITE),
+        Err(HdrWireError::LuminanceInconsistent)
+    );
+    // CV max-code saturation: max 12500-ish and min CV 255 overflows
+    // the u16 0.0001-cd/m^2 field (max_cd * 100 > 65535).
+    let max_sat = hdr10_info_from_cvs(Some(255), Some(255), Some(255));
+    assert_eq!(
+        drm_params_from_hdr10(&max_sat, PRIMARIES, WHITE),
+        Err(HdrWireError::LuminanceInconsistent)
     );
 }
 
