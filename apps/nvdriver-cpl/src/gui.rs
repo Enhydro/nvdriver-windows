@@ -2,9 +2,9 @@ use crate::backend::{AdapterInfo, GpuControlBackend, Telemetry, TuningLimits, Tu
 use crate::display::{DisplayAudioSummary, DisplayTopology};
 pub use crate::page_model::ProfileScope;
 use crate::page_model::{
-    about_diagnostics_page, display_page, gpu_status_page, health_page, profiles_page,
-    scanout_page, system_info_page, task_manager_page, telemetry_page, tuning_page,
-    video_unlocks_page,
+    about_diagnostics_page, display_page, gpu_status_page, health_page, hlk_page,
+    profiles_page, scanout_page, system_info_page, task_manager_page, telemetry_page,
+    tuning_page, video_unlocks_page,
     DisplayPageInput, PageModel, ProfilesPageInput,
 };
 use crate::profiles::ProfileSet;
@@ -23,11 +23,12 @@ pub enum NavPage {
     Tuning,
     TaskManager,
     DriverHealth,
+    HlkPreflight,
     AboutDiagnostics,
 }
 
 impl NavPage {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::SystemInfo,
         Self::Telemetry,
         Self::GpuStatus,
@@ -38,6 +39,7 @@ impl NavPage {
         Self::Tuning,
         Self::TaskManager,
         Self::DriverHealth,
+        Self::HlkPreflight,
         Self::AboutDiagnostics,
     ];
 
@@ -53,6 +55,7 @@ impl NavPage {
             Self::Tuning => "Tuning (read-only)",
             Self::TaskManager => "Task Manager (WDDM)",
             Self::DriverHealth => "Driver Health",
+            Self::HlkPreflight => "HLK Preflight",
             Self::AboutDiagnostics => "About & Diagnostics",
         }
     }
@@ -98,6 +101,7 @@ pub struct GuiState {
     pub klog_error: Option<String>,
     pub health_assessment: crate::driver_health::HealthAssessment,
     pub picker_rows: Vec<crate::app_picker::PickerRow>,
+    pub hlk_inputs: crate::hlk_preflight::PreflightInputs,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -850,6 +854,7 @@ impl GuiState {
                 self.mock_backend,
             ),
             NavPage::DriverHealth => health_page(&self.health_assessment, self.mock_backend),
+            NavPage::HlkPreflight => hlk_page(&self.hlk_inputs, self.mock_backend),
             NavPage::AboutDiagnostics => about_diagnostics_page(
                 self.selected_adapter(),
                 self.vm_evidence.as_ref(),

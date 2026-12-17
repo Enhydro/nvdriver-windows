@@ -1,0 +1,15 @@
+HLK preflight checklist (read-only; CPL reports imported evidence only)
+Playlist: UNKNOWN (read from HLK Studio)
+  C1 Version gate (System.Client.Graphics.WDDM): NOT RUN — no DriverVer stamping status import supplied
+  C2 AdapterBase (Device.Graphics.AdapterBase): NOT RUN — rig HLK evidence not supplied (HLK not run by CPL)
+  C3 Display base + EDID/monitor: NOT RUN — rig HLK evidence not supplied (HLK not run by CPL)
+  C4 VidPn modeset / PnpStopStartSupport: NOT RUN — rig HLK evidence not supplied (HLK not run by CPL)
+  C5 Present/flip/vsync: NOT RUN — rig HLK evidence not supplied (HLK not run by CPL)
+  C6 AdapterRender / D3D: NOT RUN — rig HLK evidence not supplied (HLK not run by CPL)
+  C7 VidMm paging: NOT RUN — rig HLK evidence not supplied (HLK not run by CPL)
+  C8 Scheduler/TDR/preemption: NOT RUN — rig HLK evidence not supplied (HLK not run by CPL)
+  C9 HW queues / monitored fences: NOT RUN — rig HLK evidence not supplied (HLK not run by CPL)
+  C10 Power / surprise removal / reliability: NOT RUN — rig HLK evidence not supplied (HLK not run by CPL)
+  C11 Protected media / DXVA: NOT RUN — rig HLK evidence not supplied (HLK not run by CPL)
+  C12 Submission hygiene: NOT RUN — INF hygiene: no import supplied; PE gate: no import supplied; signature status: no import supplied; catalog present: no import supplied
+HLK preflight: 0 evidence-present, 12 not run, 0 unknown, 0 failed; rig HLK execution and release claims remain outside CPL

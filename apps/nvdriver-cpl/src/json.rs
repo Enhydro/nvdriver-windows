@@ -462,6 +462,32 @@ pub fn display_apply(
     format!("{{\"command\":\"display\",\"ok\":true,\"action\":\"apply\",\"confirmed\":{},\"mock\":{},\"writes_enabled\":{},\"mode_plan\":{{\"width\":{},\"height\":{},\"refresh_num\":{},\"refresh_den\":{},\"hdr10\":{},\"wide_color\":{},\"vrr\":{}}},\"message\":{}}}\n",confirmed,mock,confirmed,plan.mode.width,plan.mode.height,plan.mode.refresh_num,plan.mode.refresh_den,plan.hdr10,plan.wide_color,plan.vrr,quote(message))
 }
 
+pub fn hlk_preflight(
+    rows: &[crate::hlk_preflight::PreflightRow],
+    playlist: &str,
+    summary: &str,
+) -> String {
+    let items = rows
+        .iter()
+        .map(|row| {
+            format!(
+                "{{\"category\":{},\"state\":{},\"state_label\":{},\"evidence_label\":{}}}",
+                quote(row.category),
+                quote(row.state.json_label()),
+                quote(row.state.label()),
+                quote(&row.evidence_label)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"command\":\"hlk\",\"action\":\"preflight\",\"ok\":true,\"playlist\":{},\"summary\":{},\"rows\":[{}]}}\n",
+        quote(playlist),
+        quote(summary),
+        items
+    )
+}
+
 pub fn profile_picker(rows: &[crate::app_picker::PickerRow], source: &str) -> String {
     let items = rows
         .iter()

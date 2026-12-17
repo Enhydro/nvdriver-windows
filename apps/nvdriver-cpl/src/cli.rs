@@ -103,6 +103,7 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
         }
         "policy" | "video" | "memory" | "bar-init" => Ok(offline_model_text(command)),
         "taskmgr" => taskmgr_text(backend, filtered.get(1)),
+        "hlk" => hlk_command(&filtered[1..], json),
         "frame-stats" => frame_stats_command(&filtered[1..], json),
         "hud" => hud_command(&filtered[1..], backend, json),
         "display" => display(backend, &filtered[1..]),
@@ -183,6 +184,7 @@ fn typed_json(
             ))
         }
         "hud" => hud_command(args, backend, true),
+        "hlk" => hlk_command(args, true),
         "frame-stats" => frame_stats_command(args, true),
         "display" => {
             if args.first().is_some_and(|arg| arg == "status") {
@@ -889,6 +891,7 @@ fn help() -> String {
         "  driver plan install|rollback|delete|disable TARGET  print dry-run PnPUtil plan (spawns nothing)",
         "  frame-stats FILE              estimate displayed-frame cadence from a timestamp fixture (no capture)",
         "  hud show                      print the desktop HUD view model (no window/capture/injection)",
+        "  hlk preflight [options]       show read-only HLK preflight checklist (default NOT RUN)",
         "  tuning [show|check KEY=VALUE] inspect tuning state or validate a request",
         "  --mock                        select the deterministic offline mock backend",
         "",
@@ -918,6 +921,53 @@ fn offline_model_text(command: &str) -> String {
             "Synthetic offline BAR/init plan ({})\n  Cold-boot plan steps: {}\n  Hardware actions executed: no\n",
             model.architecture, model.bar_init_step_count
         ),
+    }
+}
+
+fn parse_yes_no(raw: &str, flag: &str) -> Result<bool, String> {
+    match raw {
+        "yes" => Ok(true),
+        "no" => Ok(false),
+        other => Err(format!("{flag} expects yes|no, got {other:?}")),
+    }
+}
+
+fn hlk_command(args: &[String], json: bool) -> Result<String, String> {
+    const USAGE: &str = "usage: hlk preflight [--inf-hygiene TEXT] [--pe-gate TEXT] [--driver-ver-stamped yes|no] [--catalog-present yes|no] [--signature-status TEXT] [--playlist TEXT] [--json]";
+    if args.first().map(String::as_str) != Some("preflight") {
+        return Err(USAGE.to_owned());
+    }
+    let mut inputs = crate::hlk_preflight::PreflightInputs::default();
+    let mut index = 1usize;
+    while let Some(argument) = args.get(index) {
+        let value = args
+            .get(index + 1)
+            .ok_or_else(|| format!("{argument} requires a value"))?;
+        match argument.as_str() {
+            "--inf-hygiene" => inputs.inf_hygiene = Some(value.clone()),
+            "--pe-gate" => inputs.pe_gate = Some(value.clone()),
+            "--driver-ver-stamped" => {
+                inputs.driver_ver_stamped = Some(parse_yes_no(value, argument)?);
+            }
+            "--catalog-present" => {
+                inputs.catalog_present = Some(parse_yes_no(value, argument)?);
+            }
+            "--signature-status" => inputs.signature_status = Some(value.clone()),
+            "--playlist" => inputs.playlist = Some(value.clone()),
+            other => return Err(format!("unexpected hlk preflight option {other:?}")),
+        }
+        index += 2;
+    }
+    let rows = crate::hlk_preflight::preflight_rows(&inputs);
+    let playlist = crate::hlk_preflight::playlist_label(inputs.playlist.as_deref());
+    if json {
+        Ok(crate::json::hlk_preflight(
+            &rows,
+            &playlist,
+            &crate::hlk_preflight::readiness_summary(&rows),
+        ))
+    } else {
+        Ok(crate::hlk_preflight::render_text(&rows, &playlist))
     }
 }
 
@@ -2345,6 +2395,89 @@ mod tests {
         )
         .is_err());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn hlk_preflight_cli_defaults_to_not_run_and_accepts_injected_imports() {
+        let mut backend = MockBackend::default();
+        let default_text = run(
+            &["hlk".into(), "preflight".into()],
+            &mut backend,
+        )
+        .unwrap();
+        assert_eq!(
+            default_text,
+            include_str!("../tests/fixtures/hlk_preflight_default_golden.txt")
+        );
+        let default_json = run(
+            &["--json".into(), "hlk".into(), "preflight".into()],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(default_json.contains("\"command\":\"hlk\",\"action\":\"preflight\",\"ok\":true"));
+        assert!(default_json.contains("\"playlist\":\"UNKNOWN (read from HLK Studio)\""));
+        assert!(default_json.contains("\"state\":\"not_run\",\"state_label\":\"NOT RUN\""));
+        let lower = default_json.to_ascii_lowercase();
+        assert!(!lower.contains("certified"));
+        assert!(!lower.contains("whql passed"));
+
+        let fixture = run(
+            &[
+                "--json".into(),
+                "hlk".into(),
+                "preflight".into(),
+                "--inf-hygiene".into(),
+                "INF hygiene: ok".into(),
+                "--pe-gate".into(),
+                "PE gate: ok".into(),
+                "--driver-ver-stamped".into(),
+                "yes".into(),
+                "--catalog-present".into(),
+                "yes".into(),
+                "--signature-status".into(),
+                "valid".into(),
+                "--playlist".into(),
+                "Graphics.Adapter".into(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(fixture.contains("\"playlist\":\"Graphics.Adapter\""));
+        assert!(fixture.contains("\"state\":\"evidence_present\""));
+        assert!(fixture.contains("EVIDENCE PRESENT"));
+        assert!(!fixture.contains("\"state\":\"pass\""));
+        let failed = run(
+            &[
+                "hlk".into(),
+                "preflight".into(),
+                "--driver-ver-stamped".into(),
+                "no".into(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(failed.contains("FAILED"));
+        assert!(run(
+            &[
+                "hlk".into(),
+                "preflight".into(),
+                "--driver-ver-stamped".into(),
+                "maybe".into()
+            ],
+            &mut backend
+        )
+        .is_err());
+        assert!(run(
+            &[
+                "hlk".into(),
+                "preflight".into(),
+                "--bogus".into(),
+                "x".into()
+            ],
+            &mut backend
+        )
+        .is_err());
+        assert!(run(&["hlk".into()], &mut backend).is_err());
     }
 
     #[test]

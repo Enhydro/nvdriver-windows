@@ -14,6 +14,7 @@ use crate::backend::{AdapterInfo, Telemetry, TuningLimits, TuningState};
 use crate::diagnostics::{DisplayStatusReport, ScanoutReport};
 use crate::display::{format_audio_summary, format_mode, DisplayAudioSummary, DisplayTopology};
 use crate::display_modes::{DisplayModeCatalog, DisplayModeRecord};
+use crate::hlk_preflight::{PreflightInputs, playlist_label, preflight_rows, readiness_summary};
 use crate::driver_health::{
     DisplayAttribution, HealthAssessment, HealthEvidence, HealthState, IdentityMapping, Source,
 };
@@ -59,6 +60,7 @@ pub enum QuerySource {
     AdapterCapabilityQueries,
     DriverHealthModel,
     ProcessPickerModel,
+    HlkPreflightModel,
 }
 
 impl QuerySource {
@@ -93,6 +95,9 @@ impl QuerySource {
             }
             Self::ProcessPickerModel => {
                 "Injected/mock process picker model (no live process enumeration)"
+            }
+            Self::HlkPreflightModel => {
+                "Injected HLK preflight checklist model (no rig HLK execution)"
             }
         }
     }
@@ -1715,6 +1720,40 @@ pub fn health_page(assessment: &HealthAssessment, mock: bool) -> PageModel {
     page
 }
 
+/// HLK preflight checklist page view-model.
+///
+/// Every row is a checklist state from injected inputs; it never prints a
+/// release claim and the `.hlkx` import row remains explicitly unavailable
+/// until a rig-produced package verifies the schema.
+pub fn hlk_page(inputs: &PreflightInputs, mock: bool) -> PageModel {
+    let mut page = PageModel::new("HLK Preflight");
+    let rows = preflight_rows(inputs);
+    let row_source = source(mock, QuerySource::HlkPreflightModel);
+    page.rows.push(ViewRow::available(
+        "HLK playlist",
+        playlist_label(inputs.playlist.as_deref()),
+        row_source,
+    ));
+    for row in &rows {
+        page.rows.push(ViewRow::available(
+            row.category,
+            format!("{} — {}", row.state.label(), row.evidence_label),
+            row_source,
+        ));
+    }
+    page.rows.push(ViewRow::not_available(
+        "HLK package import (.hlkx)",
+        row_source,
+        "UNVERIFIED schema; importer refuses unknown formats (OPEN-C6)",
+    ));
+    page.push_detail(readiness_summary(&rows), row_source);
+    page.notices.push(
+        "Read-only checklist: CPL does not run HLK; imported local hygiene is at most evidence-present and rig HLK evidence is required for any release claim."
+            .to_owned(),
+    );
+    page
+}
+
 pub fn about_diagnostics_page(
     adapter: Option<&AdapterInfo>,
     evidence: Option<&nv_win_core::gpu::vm_evidence::VmEvidenceReport>,
@@ -2408,6 +2447,55 @@ mod tests {
         assert!(page
             .row("Add from running apps")
             .is_some_and(|row| row.text().contains("process picker unavailable")));
+    }
+
+    #[test]
+    fn hlk_page_defaults_to_not_run_and_carries_playlist_and_unavailable_import() {
+        let inputs = PreflightInputs::default();
+        let page = hlk_page(&inputs, true);
+        assert_eq!(page.title, "HLK Preflight");
+        assert!(page.is_honest_backing());
+        assert_eq!(
+            page.row("HLK playlist").map(|row| row.text()),
+            Some("HLK playlist: UNKNOWN (read from HLK Studio)".to_owned())
+        );
+        for row in [
+            "C1 Version gate (System.Client.Graphics.WDDM)",
+            "C12 Submission hygiene",
+        ] {
+            let text = page.row(row).unwrap().text();
+            assert!(text.contains("NOT RUN"));
+        }
+        assert!(page
+            .row("HLK package import (.hlkx)")
+            .unwrap()
+            .text()
+            .contains("refuses unknown formats"));
+        let lines = page.render_lines(true).join("\n");
+        assert!(!lines.to_ascii_lowercase().contains("certified"));
+        assert!(!lines.to_ascii_lowercase().contains("whql passed"));
+
+        let fixture = PreflightInputs {
+            inf_hygiene: Some("INF hygiene: ok".to_owned()),
+            pe_gate: Some("PE gate: ok".to_owned()),
+            driver_ver_stamped: Some(true),
+            catalog_present: Some(true),
+            signature_status: Some("valid".to_owned()),
+            playlist: Some("Graphics.Adapter".to_owned()),
+        };
+        let page = hlk_page(&fixture, true);
+        assert!(page.is_honest_backing());
+        assert_eq!(
+            page.row("HLK playlist").map(|row| row.text()),
+            Some("HLK playlist: Graphics.Adapter".to_owned())
+        );
+        assert!(page
+            .row("C12 Submission hygiene")
+            .unwrap()
+            .text()
+            .contains("EVIDENCE PRESENT"));
+        let page = hlk_page(&PreflightInputs::default(), false);
+        assert!(page.is_honest_backing());
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub mod driver_packages;
 pub mod frame_stats;
 pub mod gpu_status;
 pub mod gui;
+pub mod hlk_preflight;
 pub mod hud;
 pub mod json;
 pub mod page_model;
