@@ -119,7 +119,10 @@ impl HwFlipQueueModel {
         if plane >= MAX_PLANES || entry.source == INVALID_SOURCE_SENTINEL {
             return Err(HwFlipError::BadEntry);
         }
-        if entry.target_flip_time < self.last_target[plane] {
+        let Some(&last_target) = self.last_target.get(plane) else {
+            return Err(HwFlipError::BadEntry);
+        };
+        if entry.target_flip_time < last_target {
             return Err(HwFlipError::NonMonotonicTarget);
         }
         if self.len >= MAX_HW_FLIP_QUEUE_ENTRIES {
@@ -130,7 +133,10 @@ impl HwFlipQueueModel {
         };
         *slot = Some(entry);
         self.len += 1;
-        self.last_target[plane] = entry.target_flip_time;
+        let Some(last_target_slot) = self.last_target.get_mut(plane) else {
+            return Err(HwFlipError::BadEntry);
+        };
+        *last_target_slot = entry.target_flip_time;
         Ok(())
     }
 

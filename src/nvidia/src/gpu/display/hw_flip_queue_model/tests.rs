@@ -42,6 +42,21 @@ fn enqueue_monotonic_per_plane_and_equal_batch() {
 }
 
 #[test]
+fn out_of_range_plane_is_bad_entry_without_state_change() {
+    let mut q = HwFlipQueueModel::new();
+    q.enqueue(entry(1, 10, 0, 0)).unwrap();
+    let before = q;
+    for plane in [MAX_PLANES as u8, MAX_PLANES as u8 + 1, 255] {
+        assert_eq!(
+            q.enqueue(entry(2, 20, plane, 0)),
+            Err(HwFlipError::BadEntry),
+            "plane={plane}"
+        );
+        assert_eq!(q, before, "out-of-range plane leaves state unchanged");
+    }
+}
+
+#[test]
 fn queue_full_is_refused_without_state_change() {
     let mut q = HwFlipQueueModel::new();
     for i in 0..MAX_HW_FLIP_QUEUE_ENTRIES as u32 {
