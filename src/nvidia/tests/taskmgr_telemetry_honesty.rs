@@ -8,6 +8,7 @@ use nv_win_core::gpu::nvml_policy_model::{policy_for, report_from_snapshot, Pcie
 use nv_win_core::gpu::telemetry::{to_adapter_perfdata, GpuTelemetrySnapshot};
 
 const DXGK: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
+const DXGK_PERF_AVAIL: &str = include_str!("../../../kernel-wddm/src/dxgk/perf_availability.rs");
 const ADMIN: &str = include_str!("../../../kernel-wddm/src/admin.rs");
 const ESCAPE_PARAMS: &str = include_str!("../../../src/common/abi/src/escape_params.rs");
 const CONTROLS: &str = include_str!("../../../src/nvidia/src/rmapi/controls.rs");
@@ -350,11 +351,11 @@ fn kmd_adapter_perfdata_uses_policy_only_through_builder_and_marks_unavailable()
     ] {
         assert_eq!(assignment(snapshot, field), Some("None"), "{field}");
     }
-    assert!(arm.contains("record_adapter_perf_availability(temp_deci_c, &perf)"));
+    assert!(arm.contains("perf_availability::record_adapter_perf_availability(temp_deci_c, &perf)"));
     let helper = source_section(
-        DXGK,
-        "fn record_adapter_perf_availability(",
-        "pub(crate) struct GspLockGuard",
+        DXGK_PERF_AVAIL,
+        "pub(super) fn record_adapter_perf_availability(",
+        "\n}\n",
     );
     for tag in [
         "b\"KdMemNA\"",
@@ -415,16 +416,16 @@ fn node_frequency_fields_are_live_rm_samples_or_unavailable() {
     assert!(!node.contains("graphics_max_khz"));
     assert!(!node.contains(".clocks"));
     assert!(node.contains("node.frequency_hz.unwrap_or(0)"));
-    assert!(node.contains("record_node_perf_availability(&node)"));
+    assert!(node.contains("perf_availability::record_node_perf_availability(&node)"));
     let helper = source_section(
-        DXGK,
-        "fn record_node_perf_availability(",
+        DXGK_PERF_AVAIL,
+        "pub(super) fn record_node_perf_availability(",
         "/// T3 availability markers",
     );
     assert!(helper.contains("b\"KdNodeNF\""));
     assert!(helper.contains("record_perf_availability("));
     let shared = source_section(
-        DXGK,
+        DXGK_PERF_AVAIL,
         "fn record_perf_availability(",
         "/// T2 availability marker",
     );
