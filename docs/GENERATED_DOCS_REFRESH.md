@@ -4,6 +4,22 @@ Evidence tags: `[A]` static generator output, `[V]` offline test
 verification. Every regenerated doc below was produced by its
 generator script only — no hand edits to generated files.
 
+## 2026-12-16 — Display blocking baseline shrink
+
+Shrank `tools/blocking_baseline.json` via its sanctioned generator
+(`python3 tools/audit_blocking_calls.py --write-baseline`) after the
+WI-0/C1 colorimetry and gamma seats became honest `NOT_SUPPORTED`
+handlers: the two stale `stub_success_no_signal` baseline keys
+(`dxgk_ddi_set_target_adjusted_colorimetry`,
+`dxgk_ddi_set_target_gamma`) were removed by the tool (15 → 13 entries;
+`handlers=119 findings=13 baselined=13 new=0 stale_baseline=0`).
+Regenerated `docs/BLOCKING_CALLS_AUDIT.md` with the same tool's
+`--markdown` path; no baseline entries were hand-edited. **[A][V]**
+
+| Doc | Generator command | Result |
+|---|---|---|
+| `docs/BLOCKING_CALLS_AUDIT.md` | `python3 tools/audit_blocking_calls.py --write-baseline --markdown docs/BLOCKING_CALLS_AUDIT.md` | 13 findings baselined, 0 new, 0 stale |
+
 ## 2026-12-16 — Display test-split audit support
 
 Split `src/nvidia/tests/display_wiring_pins.rs` into WI modules under
