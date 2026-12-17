@@ -10,6 +10,9 @@
 use super::nvml_policy_model::{NvmlPolicy, PcieGen};
 use nv_win_abi::NvStatus;
 
+mod perf;
+pub use perf::{adapter_perfdata_from, node_perf_from, power_tenths_percent, NodePerfData};
+
 /// Fixed control IDs present in this repository's RM dispatcher.
 ///
 /// IDs are cross-referenced with `rmapi/controls.rs`; the source headers differ in coverage and
@@ -188,109 +191,6 @@ pub const fn to_adapter_perfdata(snapshot: &GpuTelemetrySnapshot) -> AdapterPerf
         temperature_deci_c: snapshot.temperature_deci_c,
         power_state_override: None,
     }
-}
-
-/// Logical values used to populate WDDM node performance information.
-///
-/// Mirrors `DXGK_NODE_PERFDATA` units (Hz for frequencies, mV for
-/// voltages; `max_transition_latency` unit is unstated on the Learn
-/// page). Every field is optional: `None` means no validated live
-/// source backs the value and the KMD emits wire zero with an
-/// availability marker, never a policy ceiling presented as a current
-/// measurement.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct NodePerfData {
-    pub frequency_hz: Option<u64>,
-    /// Static policy graphics ceiling (POLICY, UNVERIFIED per SKU).
-    pub max_frequency_hz: Option<u64>,
-    /// Static policy graphics ceiling until an OC source exists.
-    pub max_frequency_oc_hz: Option<u64>,
-    pub voltage_mv: Option<u32>,
-    pub voltage_max_mv: Option<u32>,
-    pub voltage_max_oc_mv: Option<u32>,
-    pub max_transition_latency: Option<u64>,
-}
-
-/// T2 builder: map a policy row plus an optional live graphics clock
-/// sample into `DXGK_NODE_PERFDATA` logical values.
-///
-/// - `frequency_hz` comes ONLY from `live_graphics_khz`; `None` or a
-///   zero sample is unavailable (never the policy ceiling).
-/// - `max_frequency_hz` / `max_frequency_oc_hz` are the labelled policy
-///   graphics ceiling (zero policy row -> unavailable). No OC source
-///   exists yet, so the OC ceiling mirrors the policy maximum.
-/// - Voltage and latency fields stay unavailable until a GSP-RM
-///   telemetry source is pinned.
-pub fn node_perf_from(policy: &NvmlPolicy, live_graphics_khz: Option<u32>) -> NodePerfData {
-    let frequency_hz = match live_graphics_khz {
-        Some(khz) if khz != 0 => Some(u64::from(khz) * 1_000),
-        _ => None,
-    };
-    let max_frequency_hz = match policy.clocks.graphics_max_khz {
-        0 => None,
-        khz => Some(u64::from(khz) * 1_000),
-    };
-    NodePerfData {
-        frequency_hz,
-        max_frequency_hz,
-        // No OC source exists yet: the policy ceiling is the maximum,
-        // never a measured current frequency.
-        max_frequency_oc_hz: max_frequency_hz,
-        voltage_mv: None,
-        voltage_max_mv: None,
-        voltage_max_oc_mv: None,
-        max_transition_latency: None,
-    }
-}
-
-/// Convert a live power draw and limit (mW) into `DXGK_ADAPTER_PERFDATA.Power`
-/// (tenths of a percent: 1000 = 100%). Checked and fail-closed: `None` when
-/// either input is absent, the limit is zero, or the result would overflow
-/// the 32-bit wire field. Never substitutes a policy or default percent.
-pub fn power_tenths_percent(draw_mw: Option<u32>, limit_mw: Option<u32>) -> Option<u32> {
-    let draw_mw = draw_mw?;
-    let limit_mw = limit_mw?;
-    if limit_mw == 0 {
-        return None;
-    }
-    let scaled = u64::from(draw_mw).checked_mul(1_000)?;
-    let tenths = scaled / u64::from(limit_mw);
-    u32::try_from(tenths).ok()
-}
-
-/// T3 builder: assemble WDDM adapter performance values from a policy
-/// row plus live telemetry snapshot fields.
-///
-/// - Current fields (memory frequency, fan RPM, power, temperature)
-///   come only from live snapshot values; absent inputs stay `None`.
-/// - `max_memory_frequency_hz` / `max_memory_frequency_oc_hz` use a
-///   snapshot maximum if a validated live source supplied one, else
-///   the labelled policy ceiling (zero policy row -> unavailable; the
-///   OC ceiling mirrors the policy maximum until an OC source exists).
-/// - Power percent is derived only when both draw and limit are present
-///   (see [`power_tenths_percent`]); bandwidth stays unavailable until a
-///   cumulative-counter source is pinned.
-pub fn adapter_perfdata_from(
-    policy: &NvmlPolicy,
-    snapshot: &GpuTelemetrySnapshot,
-) -> AdapterPerfData {
-    let policy_max_memory_hz = match policy.clocks.memory_max_khz {
-        0 => None,
-        khz => Some(u64::from(khz) * 1_000),
-    };
-    let mut perf = to_adapter_perfdata(snapshot);
-    if perf.max_memory_frequency_hz.is_none() {
-        perf.max_memory_frequency_hz = policy_max_memory_hz;
-    }
-    if perf.max_memory_frequency_oc_hz.is_none() {
-        // No OC source exists yet: mirror the labelled policy maximum.
-        perf.max_memory_frequency_oc_hz = policy_max_memory_hz;
-    }
-    if perf.power_tenths_percent.is_none() {
-        perf.power_tenths_percent =
-            power_tenths_percent(snapshot.power_draw_mw, snapshot.power_limit_mw);
-    }
-    perf
 }
 
 /// Logical values for `DXGK_ADAPTER_PERFDATACAPS` (public layout:
@@ -1211,111 +1111,6 @@ mod tests {
                 status: NvStatus::OK,
                 copy_back_live_data: true,
             }
-        );
-    }
-
-    #[test]
-    fn node_perf_from_separates_live_current_from_policy_ceiling() {
-        use crate::gpu::chip_arch::ArchFamily;
-        use crate::gpu::nvml_policy_model::policy_for;
-
-        let ampere = policy_for(ArchFamily::Ampere);
-        let expected_max = Some(u64::from(ampere.clocks.graphics_max_khz) * 1_000);
-
-        let live = node_perf_from(&ampere, Some(1_650_000));
-        assert_eq!(live.frequency_hz, Some(1_650_000_000));
-        assert_eq!(live.max_frequency_hz, expected_max);
-        assert_eq!(live.max_frequency_oc_hz, expected_max);
-        assert_eq!(live.voltage_mv, None);
-        assert_eq!(live.voltage_max_mv, None);
-        assert_eq!(live.voltage_max_oc_mv, None);
-        assert_eq!(live.max_transition_latency, None);
-
-        let unavailable = node_perf_from(&ampere, None);
-        assert_eq!(unavailable.frequency_hz, None);
-        assert_eq!(unavailable.max_frequency_hz, expected_max);
-        assert_eq!(unavailable.max_frequency_oc_hz, expected_max);
-        assert_eq!(node_perf_from(&ampere, Some(0)).frequency_hz, None);
-
-        // Rubin zero row: no policy ceiling and no live sample -> all None.
-        let rubin = policy_for(ArchFamily::Rubin);
-        assert_eq!(node_perf_from(&rubin, None), NodePerfData::default());
-        assert_eq!(
-            node_perf_from(&rubin, Some(1_800_000)).frequency_hz,
-            Some(1_800_000_000)
-        );
-        assert_eq!(
-            node_perf_from(&rubin, Some(1_800_000)).max_frequency_hz,
-            None
-        );
-    }
-
-    #[test]
-    fn power_tenths_percent_is_checked_and_unavailable_on_missing_inputs() {
-        assert_eq!(power_tenths_percent(Some(0), Some(575_000)), Some(0));
-        assert_eq!(
-            power_tenths_percent(Some(575_000), Some(575_000)),
-            Some(1000)
-        );
-        assert_eq!(power_tenths_percent(Some(90_000), Some(250_000)), Some(360));
-        // draw * 1000 / 1 overflows the 32-bit wire field -> unavailable.
-        assert_eq!(power_tenths_percent(Some(u32::MAX), Some(1)), None);
-        // Missing draw/limit or zero limit -> unavailable, never a default.
-        assert_eq!(power_tenths_percent(Some(90_000), None), None);
-        assert_eq!(power_tenths_percent(None, Some(250_000)), None);
-        assert_eq!(power_tenths_percent(Some(90_000), Some(0)), None);
-        assert_eq!(power_tenths_percent(None, None), None);
-    }
-
-    #[test]
-    fn adapter_perfdata_from_keeps_current_live_and_maxima_policy() {
-        use crate::gpu::chip_arch::ArchFamily;
-        use crate::gpu::nvml_policy_model::policy_for;
-
-        let ampere = policy_for(ArchFamily::Ampere);
-        let policy_max = Some(u64::from(ampere.clocks.memory_max_khz) * 1_000);
-
-        let absent = adapter_perfdata_from(&ampere, &GpuTelemetrySnapshot::default());
-        assert_eq!(absent.memory_frequency_hz, None);
-        assert_eq!(absent.max_memory_frequency_hz, policy_max);
-        assert_eq!(absent.max_memory_frequency_oc_hz, policy_max);
-        assert_eq!(absent.memory_bandwidth_bytes, None);
-        assert_eq!(absent.pcie_bandwidth_bytes, None);
-        assert_eq!(absent.fan_rpm, None);
-        assert_eq!(absent.power_tenths_percent, None);
-        assert_eq!(absent.temperature_deci_c, None);
-
-        let snapshot = GpuTelemetrySnapshot {
-            temperature_deci_c: Some(420),
-            memory_clock_khz: Some(7_000_000),
-            fan_rpm: Some(1240),
-            power_draw_mw: Some(90_000),
-            power_limit_mw: Some(250_000),
-            ..GpuTelemetrySnapshot::default()
-        };
-        let live = adapter_perfdata_from(&ampere, &snapshot);
-        assert_eq!(live.memory_frequency_hz, Some(7_000_000_000));
-        assert_eq!(live.max_memory_frequency_hz, policy_max);
-        assert_eq!(live.max_memory_frequency_oc_hz, policy_max);
-        assert_eq!(live.fan_rpm, Some(1240));
-        assert_eq!(live.power_tenths_percent, Some(360));
-        assert_eq!(live.temperature_deci_c, Some(420));
-
-        // A live draw without a limit cannot produce a percent.
-        let no_limit = GpuTelemetrySnapshot {
-            power_draw_mw: Some(90_000),
-            ..GpuTelemetrySnapshot::default()
-        };
-        assert_eq!(
-            adapter_perfdata_from(&ampere, &no_limit).power_tenths_percent,
-            None
-        );
-
-        // Rubin zero row: policy maxima stay unavailable.
-        let rubin = policy_for(ArchFamily::Rubin);
-        assert_eq!(
-            adapter_perfdata_from(&rubin, &GpuTelemetrySnapshot::default()),
-            AdapterPerfData::default()
         );
     }
 

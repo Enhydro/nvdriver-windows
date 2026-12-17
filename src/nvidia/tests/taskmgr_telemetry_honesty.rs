@@ -350,13 +350,19 @@ fn kmd_adapter_perfdata_uses_policy_only_through_builder_and_marks_unavailable()
     ] {
         assert_eq!(assignment(snapshot, field), Some("None"), "{field}");
     }
+    assert!(arm.contains("record_adapter_perf_availability(temp_deci_c, &perf)"));
+    let helper = source_section(
+        DXGK,
+        "fn record_adapter_perf_availability(",
+        "pub(crate) struct GspLockGuard",
+    );
     for tag in [
         "b\"KdMemNA\"",
         "b\"KdPwrNA\"",
         "b\"KdFanNA\"",
         "b\"KdTempNA\"",
     ] {
-        assert!(arm.contains(tag), "missing availability marker {tag}");
+        assert!(helper.contains(tag), "missing availability marker {tag}");
     }
 }
 
@@ -409,8 +415,21 @@ fn node_frequency_fields_are_live_rm_samples_or_unavailable() {
     assert!(!node.contains("graphics_max_khz"));
     assert!(!node.contains(".clocks"));
     assert!(node.contains("node.frequency_hz.unwrap_or(0)"));
-    assert!(node.contains("b\"KdNodeNF\""));
-    assert!(node.contains("record_if_changed("));
+    assert!(node.contains("record_node_perf_availability(&node)"));
+    let helper = source_section(
+        DXGK,
+        "fn record_node_perf_availability(",
+        "/// T3 availability markers",
+    );
+    assert!(helper.contains("b\"KdNodeNF\""));
+    assert!(helper.contains("record_perf_availability("));
+    let shared = source_section(
+        DXGK,
+        "fn record_perf_availability(",
+        "/// T2 availability marker",
+    );
+    assert!(shared.contains("let unavailable = u64::from(value.is_none());"));
+    assert!(shared.contains("record_if_changed("));
 }
 
 #[test]
