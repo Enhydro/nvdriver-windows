@@ -89,6 +89,8 @@ decode checks, never by trusting partial words.
 
 ## Residual risks (flagged, not resolved here)
 
+**Open-source status for these residual risks: see [OPEN_SOURCE_REFERENCES.md](OPEN_SOURCE_REFERENCES.md) rows 1–3 `[A]`.**
+
 1. **Present-count not compared.** `hardware_vblank_inner`
    checks only `Finished` (+ address + timestamp monotonicity);
    `present_count` (dword 0 bits 7:0) increments per completion

@@ -70,6 +70,8 @@
 
 **[A]** OQ-C4 arm-time address source (firmware latch vs allocation-descriptor VA) — unchanged, blocks nothing here since the seat cannot encode without a binding record anyway. OQ-P1 push executor API/seat (S2/ampere, KMD-lead). OQ-W1: Windows KMD Core/Window UPDATE ordering + INTERLOCK_WITH_WIN_IMM bit12 need (EVO_METHOD_STREAM open questions; ordering default adopted per §1 ruling, bit12 resolved DISABLE for single-window in the Hardening cross-check). Semaphore ownership/monotonicity + fence-to-release binding (caller/runtime responsibility; value provenance is the C3 obligation, §12). Inherited window state quiesce (origin/planes/cursor) before first programmed flip. **Classification (G5-7, adopted):** probe-required (read-only hardware evidence): PRESENT_COUNT production rule, UPDATE ordering+bit12 on Windows topology, C4 arm address, window quiesce, semaphore visibility, per-allocation aperture translation. Offline/design-only: push executor API, fence binding, allocation→buffer identity decode, B8 encoder path, notifier re-arm/epoch hook (Pi-K2). The probe-required six are exactly the split probe pack's scope (§11). **[A]**
 
+**Open-source status for these items: see [OPEN_SOURCE_REFERENCES.md](OPEN_SOURCE_REFERENCES.md) rows 1, 4–9, 12 `[A]`.**
+
 ## 11. Probe pack: read-only arm-time state (split to own branch wt/glm-probepack) [A]
 
 **[A]** Schedule split (orchestrator, 2026-12-12): the probe pack is delivered as its own deny-by-default read-only seat on branch `wt/glm-probepack`, NOT blocked by R1–R4 above. It covers exactly the six probe-required items in §10; items that truly require a write/push (UPDATE-ordering live evidence) are excluded and documented there. This section is retained as the C4-side pointer. **[A]**

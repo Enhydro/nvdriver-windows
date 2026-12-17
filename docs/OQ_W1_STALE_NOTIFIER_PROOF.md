@@ -340,6 +340,8 @@ enforcement, and the feed restores idle reuse by claiming false.
 
 ## 7. Residual / UNVERIFIED register
 
+**Open-source status for these residuals: see [OPEN_SOURCE_REFERENCES.md](OPEN_SOURCE_REFERENCES.md) rows 1–3 `[A]`.**
+
 1. **Hardware `PRESENT_COUNT` production rule** — UNVERIFIED (§2.2).
    The candidate probe in §6.3 is a deny-by-default proposal only (not
    approved, not coded, not scheduled). The rule is `[D]` until then.

@@ -470,6 +470,8 @@ below involves a VM run, a GPU, or a config write. **[A]**
 
 ## Verification status
 
+**Open-source status for OPEN Q1–Q10: see [OPEN_SOURCE_REFERENCES.md](OPEN_SOURCE_REFERENCES.md) rows 23–28 `[A]`.**
+
 **[A]** This spec adds no code. Step 1's decoder, step 2's seat, and step 3's
 reporting changes are future work items, each gated on the offline proofs listed
 above. Prior in-tree records of a 32 GiB BAR1 (`reports/wave14-...md:21`,

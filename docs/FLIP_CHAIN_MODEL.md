@@ -333,6 +333,10 @@ fail-closed behaviour, and the last-buffer session residency drop. `[V]`
    UNVERIFIED until the C3b seat lands; the core model defines the
    required semantics only.
 
+Open-source status for the UNVERIFIED items above: see
+[OPEN_SOURCE_REFERENCES.md](OPEN_SOURCE_REFERENCES.md) rows 1–2, 12,
+17–18 `[A]`.
+
 ## See also
 
 - [`ACTIVATION_FAILURE_AUDIT.md`](ACTIVATION_FAILURE_AUDIT.md) — R1 root
