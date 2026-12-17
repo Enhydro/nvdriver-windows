@@ -18,6 +18,14 @@ Host-only tests that require no physical GPU, no Administrator privileges, and n
      - No unexpected CRT or pageable-only imports in non-pageable sections
 4. **Oracle Vectors (`*_vectors.rs`)**
    - Recorded outputs from stock driver disassembly/emulation oracles. Any disagreement between Rust output and an oracle vector fails the test and indicates a parity bug to investigate via REA.
+   - **`[A]` Drift-guard pattern for future goldens:** name the generator
+     and regeneration command in the file header, add a checked-in
+     drift test using the `check_vectors_fresh` pattern in
+     [`src/nvidia/tests/fuzz_gate5_journal.rs`](../src/nvidia/tests/fuzz_gate5_journal.rs)
+     (committed bytes must equal generator output exactly), and justify
+     any vector change with an REA note citing the open-source
+     derivation. Never hand-edit vectors to make a test pass; shared
+     Rust/Python mirrors fail in either direction.
 
 ---
 
@@ -44,6 +52,15 @@ follows:
 | Fast (lane, required) | `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` (grep output for stack overflow); audits relevant to touched files; docs freshness/links if docs touched | every ticket, before reporting |
 | Skip-cargo scorecard | `NVDRIVER_PARITY_TIMEOUT_S=1800 python3 tools/run_offline_parity_checks.py --skip-cargo` | lane changed `tools/` or `tests/parity/` and a scorecard-shaped check is needed (landing gate still runs the full one) |
 | Full gate (landing) | `python3 tools/run_offline_parity_checks.py` (or `tools/validate_all.ps1` on the Windows builder) | landing helpers, per batch |
+
+**[A]** `tools/check_fast_gate.sh [--skip-cargo] [--base REF]`
+automates the lane fast gate: fmt, clippy, and workspace tests, then
+only audits for files touched vs `--base` (docs links/metadata/freshness;
+coverage-matrix baseline + freshness for core Rust changes; display
+test coverage for display changes; clean-room sources for code/tool
+changes). `--skip-cargo` skips only the cargo steps and runs the touched
+audits, mirroring the scorecard skip-cargo variant; tests are in
+`tests/parity/test_check_fast_gate.py`. `[V]`
 
 **[A]** Timing context (loaded-host measurements, DS-W2 J4):
 full discover was 634 tests / 1139.1 s before the G6-6 cascade

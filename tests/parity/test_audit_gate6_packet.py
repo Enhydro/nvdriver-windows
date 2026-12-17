@@ -412,6 +412,343 @@ class RealRepoTests(unittest.TestCase):
             )
 
 
+def _rewrite_manifest(packet: Path, mutate) -> None:
+    path = packet / "manifest.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    mutate(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _delete_artifact(packet: Path, name: str) -> None:
+    (packet / name).unlink()
+
+
+class Gate6FixtureMatrixTests(unittest.TestCase):
+    """Named synthetic fixture matrix for docs/GATE6_EVIDENCE_PACKET.md §10.2.
+
+    Fixtures are generated in-test under tempfile (never committed):
+    PASS coverage for stages 6b/6c/6d and one failing fixture per
+    documented FAIL trigger. 6a stays fail-closed because the kernel
+    SetVis klog is capped at 10 records per driver lifetime.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+
+    def build(self, name: str, **kwargs) -> Path:
+        return make_packet(self.base / name, **kwargs)
+
+    def assert_stage_verdict(
+        self,
+        packet: Path,
+        stage: str,
+        verdict: str,
+        reason_substr: str | None = None,
+    ) -> dict:
+        report = validate_packet(packet)
+        self.assertEqual(
+            report["stages"][stage]["verdict"], verdict, report
+        )
+        if reason_substr is not None:
+            reasons = " ".join(report["stages"][stage]["reasons"])
+            self.assertIn(reason_substr, reasons, reasons)
+        return report
+
+    def test_pass_fixtures_per_claimable_stage(self) -> None:
+        cases = [
+            (
+                "pass_6b",
+                dict(
+                    stages={"6b": {"claimed": True, "prior_packet_pass": True}},
+                    token="4",
+                    klog=KLOG_6B_OK,
+                ),
+                "6b",
+            ),
+            (
+                "pass_6c",
+                dict(
+                    stages={"6c": {"claimed": True, "prior_packet_pass": True}},
+                    token="5",
+                    panel_minutes=2,
+                    klog=KLOG_6B_OK
+                    + "CursorSet a=0x0 b=0x0 c=0x0 d=0x0\n",
+                ),
+                "6c",
+            ),
+            (
+                "pass_6d",
+                dict(
+                    stages={"6d": {"claimed": True, "prior_packet_pass": True}},
+                    token="6",
+                    panel_minutes=2,
+                    klog=KLOG_6B_OK + "KdStopP a=0x0 b=0x0 c=0x0 d=0x0\n",
+                ),
+                "6d",
+            ),
+        ]
+        for name, kwargs, stage in cases:
+            with self.subTest(fixture=name):
+                packet = self.build(name, **kwargs)
+                report = self.assert_stage_verdict(packet, stage, "PASS")
+                self.assertEqual(report["overall"], "PASS", report)
+
+    def test_6a_capped_setvis_fixture_fails_closed(self) -> None:
+        visible = "SetVis a=0x0 b=0x1 c=0x0 d=0x0\n"
+        klog = KLOG_6B_OK.replace(visible, "", 1) + visible * SETVIS_KLOG_CAP
+        packet = self.build(
+            "fail_6a_capped_setvis",
+            stages={"6a": {"claimed": True}},
+            token="3",
+            klog=klog,
+        )
+        report = self.assert_stage_verdict(
+            packet, "6a", "FAIL", "SetVis klog is capped at 10"
+        )
+        self.assertEqual(report["overall"], "FAIL")
+
+    def test_6a_latest_false_and_full_ring_fixtures_fail_closed(self) -> None:
+        false_klog = KLOG_6B_OK.replace(
+            "SetVis a=0x0 b=0x1 c=0x0 d=0x0",
+            "SetVis a=0x0 b=0x0 c=0x0 d=0x0",
+        )
+        packet = self.build(
+            "fail_6a_latest_false",
+            stages={"6a": {"claimed": True}},
+            token="3",
+            klog=false_klog,
+        )
+        self.assert_stage_verdict(packet, "6a", "FAIL")
+
+        padded = KLOG_6B_OK + " " * (
+            KLOG_RING_CAP_BYTES - len(KLOG_6B_OK.encode("utf-8"))
+        )
+        packet_ring = self.build(
+            "fail_6a_full_ring",
+            stages={"6a": {"claimed": True}},
+            token="3",
+            klog=padded,
+        )
+        self.assert_stage_verdict(
+            packet_ring, "6a", "FAIL", "16384-byte capacity"
+        )
+
+    def test_6b_fail_trigger_fixtures(self) -> None:
+        no_retire = KLOG_6B_OK.replace(
+            "FlipTok a=0x0 b=0x1 c=0x7 d=0x0\n", ""
+        )
+        one_vblank = KLOG_6B_OK.replace(
+            "HwVblank a=0x2 b=0x2000 c=0x0 d=0x0\n", ""
+        ).replace("HwVblank a=0x3 b=0x3000 c=0x0 d=0x0\n", "")
+        non_mono = KLOG_6B_OK.replace(
+            "HwVblank a=0x2 b=0x2000", "HwVblank a=0x1 b=0x2000"
+        )
+        ts_dec = KLOG_6B_OK.replace(
+            "HwVblank a=0x2 b=0x2000", "HwVblank a=0x2 b=0x500"
+        )
+        one_scan = KLOG_6B_OK.replace(
+            "ScanC a=0x0 b=0x0 c=0x1f4 d=0x0", "ScanC a=0x0 b=0x0 c=0x3c d=0x0"
+        )
+        hang_klog = KLOG_6B_OK + "FlipVis a=0x0 b=0x0 c=0x0 d=0x0\n" * 3
+        cases = [
+            (
+                "fail_6b_synthetic_only",
+                dict(klog=KLOG_SYNTHETIC_ONLY),
+                "synthetic-only",
+            ),
+            (
+                "fail_6b_issued_never_retired",
+                dict(klog=no_retire),
+                "issued/retired pairing empty",
+            ),
+            (
+                "fail_6b_window_under_10",
+                dict(window_minutes=9, panel_minutes=12),
+                "window_minutes 9 < 10",
+            ),
+            (
+                "fail_6b_hw_vblank_under_2",
+                dict(klog=one_vblank),
+                "HwVblank records 1 < 2",
+            ),
+            (
+                "fail_6b_hw_vblank_non_monotonic",
+                dict(klog=non_mono),
+                "HwVblank counter a= not strictly monotonic",
+            ),
+            (
+                "fail_6b_ts_decreasing",
+                dict(klog=ts_dec),
+                "HwVblank ts b= decreasing",
+            ),
+            (
+                "fail_6b_scanc_under_2",
+                dict(klog=one_scan),
+                "distinct scanlines 1 < 2",
+            ),
+            (
+                "fail_6b_panel_under_10",
+                dict(panel_minutes=9, window_minutes=12),
+                "panel minutes 9 < 10",
+            ),
+            (
+                "fail_6b_dump_missing",
+                dict(dump_summary=None),
+                "dump_summary.txt missing",
+            ),
+            (
+                "fail_6b_token_mismatch",
+                dict(token="3"),
+                "gate_selector_token",
+            ),
+            (
+                "fail_6b_substrate_hang",
+                dict(klog=hang_klog),
+                "substrate 5b verdict FAIL",
+            ),
+        ]
+        for name, overrides, reason in cases:
+            with self.subTest(fixture=name):
+                kwargs = dict(
+                    stages={"6b": {"claimed": True, "prior_packet_pass": True}},
+                    token="4",
+                    klog=KLOG_6B_OK,
+                )
+                kwargs.update(overrides)
+                packet = self.build(name, **kwargs)
+                self.assert_stage_verdict(packet, "6b", "FAIL", reason)
+
+    def test_6c_fixtures(self) -> None:
+        no_emitter = self.build(
+            "inconclusive_6c_no_emitter",
+            stages={"6c": {"claimed": True, "prior_packet_pass": True}},
+            token="5",
+            panel_minutes=2,
+        )
+        report = self.assert_stage_verdict(no_emitter, "6c", "INCONCLUSIVE")
+        self.assertNotEqual(report["overall"], "PASS")
+
+        emitter_klog = KLOG_6B_OK + "GammaSet a=0x0 b=0x0 c=0x0 d=0x0\n"
+        apphang = self.build(
+            "fail_6c_apphang",
+            stages={"6c": {"claimed": True, "prior_packet_pass": True}},
+            token="5",
+            panel_minutes=2,
+            klog=emitter_klog,
+            events="Application Hang 1002 dwm.exe\n",
+        )
+        self.assert_stage_verdict(apphang, "6c", "FAIL", "AppHang")
+
+        no_prior = self.build(
+            "fail_6c_prior_missing",
+            stages={"6c": {"claimed": True}},
+            token="5",
+            panel_minutes=2,
+            klog=emitter_klog,
+        )
+        self.assert_stage_verdict(
+            no_prior, "6c", "INCONCLUSIVE", "prior stage 6b not PASS"
+        )
+
+    def test_6d_fixtures(self) -> None:
+        no_stop = self.build(
+            "fail_6d_missing_kdstop",
+            stages={"6d": {"claimed": True, "prior_packet_pass": True}},
+            token="6",
+            panel_minutes=2,
+        )
+        self.assert_stage_verdict(
+            no_stop, "6d", "FAIL", "KdStopP records missing"
+        )
+
+        single_stop = self.build(
+            "fail_6d_single_stop_without_approvals",
+            stages={"6d": {"claimed": True, "prior_packet_pass": True}},
+            token="6",
+            panel_minutes=2,
+            klog=KLOG_6B_OK + "KdStopP a=0x0 b=0x0 c=0x0 d=0x0\n",
+        )
+        _rewrite_manifest(single_stop, lambda m: m.update(approvals=[]))
+        self.assert_stage_verdict(
+            single_stop, "6d", "FAIL", "approvals empty or missing"
+        )
+
+        bad_panel = self.build(
+            "fail_6d_panel_under_1",
+            stages={"6d": {"claimed": True, "prior_packet_pass": True}},
+            token="6",
+            panel_minutes=0,
+            klog=KLOG_6B_OK + "KdStopP a=0x0 b=0x0 c=0x0 d=0x0\n",
+        )
+        self.assert_stage_verdict(bad_panel, "6d", "FAIL", "panel minutes")
+
+    def test_cross_cutting_artifact_failures(self) -> None:
+        for artifact in ("klog.txt", "guest_events.txt", "panel_attestation.json"):
+            with self.subTest(missing=artifact):
+                packet = self.build(
+                    f"fail_missing_{artifact.replace('.', '_')}",
+                    stages={"6b": {"claimed": True, "prior_packet_pass": True}},
+                    token="4",
+                    klog=KLOG_6B_OK,
+                )
+                _delete_artifact(packet, artifact)
+                report = validate_packet(packet)
+                self.assertEqual(
+                    report["stages"]["6b"]["verdict"], "FAIL", report
+                )
+
+    def test_cross_cutting_manifest_failures(self) -> None:
+        mutations = [
+            ("fail_manifest_sys_sha", lambda m: m.update(sys_sha256="abc")),
+            ("fail_manifest_build_id", lambda m: m.update(build_id="")),
+            ("fail_manifest_run_kind", lambda m: m.update(run_kind=None)),
+            (
+                "fail_manifest_approvals",
+                lambda m: m.update(
+                    approvals=[{"role": "user", "action": "enable"}]
+                ),
+            ),
+        ]
+        for name, mutate in mutations:
+            with self.subTest(fixture=name):
+                packet = self.build(
+                    name,
+                    stages={"6b": {"claimed": True, "prior_packet_pass": True}},
+                    token="4",
+                    klog=KLOG_6B_OK,
+                )
+                _rewrite_manifest(packet, mutate)
+                report = validate_packet(packet)
+                self.assertEqual(
+                    report["stages"]["6b"]["verdict"], "FAIL", report
+                )
+
+    def test_unclaimed_stage_is_inconclusive_never_pass(self) -> None:
+        packet = self.build(
+            "unclaimed_6b",
+            stages={"6b": {"claimed": False}},
+            token="4",
+            klog=KLOG_6B_OK,
+        )
+        report = validate_packet(packet)
+        self.assertEqual(report["stages"]["6b"]["verdict"], "INCONCLUSIVE")
+        self.assertEqual(report["overall"], "INCONCLUSIVE")
+
+    def test_missing_manifest_is_never_pass(self) -> None:
+        packet = self.build(
+            "fail_manifest_missing",
+            stages={"6b": {"claimed": True, "prior_packet_pass": True}},
+            token="4",
+            klog=KLOG_6B_OK,
+        )
+        _delete_artifact(packet, "manifest.json")
+        report = validate_packet(packet)
+        self.assertNotEqual(report["overall"], "PASS")
+        self.assertTrue(report["errors"])
+
+
 KERNEL = ROOT / "kernel-wddm" / "src"
 
 COUNTER_SOURCES = {

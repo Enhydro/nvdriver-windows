@@ -26,8 +26,35 @@ from audit_handoff_structure import (  # noqa: E402
     render_markdown,
     render_scorecard,
 )
+from run_offline_parity_checks import (  # noqa: E402
+    _handoff_structure_check_entry,
+    summarize_checks,
+)
 
 TOOL = ROOT / "tools" / "audit_handoff_structure.py"
+
+
+def ordering_promotion_blockers(report: dict) -> list[str]:
+    """Report-only list of ordering violations blocking FAIL promotion.
+
+    The scorecard runner stays WARN-only until this list is empty; this
+    helper names every exact duplicate/out-of-order/unnumbered section
+    without editing HANDOFF.md or changing runner behavior.
+    """
+    blockers: list[str] = []
+    for item in report.get("duplicates", []):
+        lines = ", ".join(f"HANDOFF.md:{line}" for line in item["lines"])
+        blockers.append(f"duplicate 0a{item['number']} at {lines}")
+    for item in report.get("out_of_order", []):
+        blockers.append(
+            f"HANDOFF.md:{item['line']}: 0a{item['number']} follows "
+            f"0a{item['previous_number']} (HANDOFF.md:{item['previous_line']})"
+        )
+    for item in report.get("unnumbered", []):
+        blockers.append(
+            f"HANDOFF.md:{item['line']}: unnumbered entry {item['heading']}"
+        )
+    return blockers
 
 CLEAN = "\n".join(
     [
@@ -220,6 +247,75 @@ class CliTests(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertIn("PASS", proc.stdout)
+
+
+class PromotionPrepTests(unittest.TestCase):
+    """Report-only promotion prep: exact ordering blockers + WARN-only runner."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+
+    def test_clean_report_has_no_promotion_blockers(self):
+        report = audit_handoff_structure(
+            self.root, text=CLEAN, resolver=fake_resolver
+        )
+        self.assertEqual(ordering_promotion_blockers(report), [])
+
+    def test_dirty_report_lists_exact_out_of_order_section(self):
+        report = audit_handoff_structure(
+            self.root, text=DIRTY, resolver=fake_resolver
+        )
+        blockers = ordering_promotion_blockers(report)
+        self.assertIn(
+            "HANDOFF.md:10: 0a5 follows 0a2 (HANDOFF.md:6)", blockers
+        )
+        self.assertIn("duplicate 0a2 at HANDOFF.md:3, HANDOFF.md:6", blockers)
+        self.assertTrue(
+            any("HANDOFF.md:8: unnumbered entry" in b for b in blockers),
+            blockers,
+        )
+        markdown = render_markdown(report)
+        self.assertIn(
+            "- HANDOFF.md:10: `0a5` follows `0a2` (HANDOFF.md:6)", markdown
+        )
+
+    def test_runner_entry_stays_warn_only_with_ordering_findings(self):
+        report = audit_handoff_structure(
+            self.root, text=DIRTY, resolver=fake_resolver
+        )
+        entry = _handoff_structure_check_entry(report, exit_code=1)
+        self.assertTrue(entry["warn_only"])
+        self.assertFalse(entry["ok"])
+        self.assertGreater(entry["violation_count"], 0)
+        self.assertEqual(entry["out_of_order_count"], 1)
+        aggregate = summarize_checks([entry])
+        self.assertTrue(aggregate["ok"], aggregate)
+        self.assertEqual(
+            ordering_promotion_blockers(report)[0],
+            "duplicate 0a2 at HANDOFF.md:3, HANDOFF.md:6",
+        )
+
+    def test_real_handoff_blockers_are_reported_without_editing(self):
+        handoff = ROOT / "HANDOFF.md"
+        before = handoff.read_bytes()
+        report = audit_handoff_structure(ROOT)
+        blockers = ordering_promotion_blockers(report)
+        for item in report["out_of_order"]:
+            expected = (
+                f"HANDOFF.md:{item['line']}: 0a{item['number']} follows "
+                f"0a{item['previous_number']} (HANDOFF.md:{item['previous_line']})"
+            )
+            self.assertIn(expected, blockers)
+        entry = _handoff_structure_check_entry(report, exit_code=0 if report["ok"] else 1)
+        self.assertTrue(entry["warn_only"])
+        # Until the blocker list is empty the runner must stay WARN-only.
+        if blockers:
+            self.assertFalse(report["ok"])
+            self.assertFalse(entry["ok"])
+            self.assertTrue(summarize_checks([entry])["ok"])
+        self.assertEqual(handoff.read_bytes(), before)
 
 
 class RealRepoTests(unittest.TestCase):

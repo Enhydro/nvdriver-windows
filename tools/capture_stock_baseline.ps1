@@ -21,14 +21,20 @@ if ([string]::IsNullOrWhiteSpace($OutDir)) {
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 $Summary = [ordered]@{
-    timestamp = (Get-Date -Format "o")
-    os_build  = (Get-CimInstance Win32_OperatingSystem).BuildNumber
-    gpus      = @()
+    timestamp      = (Get-Date -Format "o")
+    os_build       = (Get-CimInstance Win32_OperatingSystem).BuildNumber
+    collector      = "capture_stock_baseline.ps1"
+    driver_version = $null
+    gpus           = @()
 }
 
 $PnP = Get-PnpDevice -Class Display -ErrorAction SilentlyContinue |
     Select-Object Status, FriendlyName, InstanceId, DriverVersion
 $Summary.gpus = $PnP
+$FirstGpu = @($PnP) | Select-Object -First 1
+if ($FirstGpu -and $FirstGpu.DriverVersion) {
+    $Summary.driver_version = [string]$FirstGpu.DriverVersion
+}
 $PnP | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $OutDir "pnp_display.json")
 
 $NvidiaSmi = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue

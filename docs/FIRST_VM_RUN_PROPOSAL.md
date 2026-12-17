@@ -85,6 +85,10 @@ restart) needs separate approval.
 5. WinDbg/KDNET attached with automatic dump collection; the
    [read-only `wait_and_collect` poller](VM_RUN_PROTOCOL.md) is staged.
    Every test below is bounded by an explicit timeout.
+6. Any stock/nvdriver capture pair passes
+   `python3 tools/check_capture_readiness.py <stock_dir> <nvdriver_dir>`
+   before `tools/diff_parity_capture.py` is run (see
+   [`captures/golden/README.md`](../captures/golden/README.md)).
 
 **Landed-state ledger (2026-12-11, `[A]` static check vs main `1a26629`
 and the unlanded adoption stack):**

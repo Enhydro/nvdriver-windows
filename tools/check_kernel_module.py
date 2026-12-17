@@ -5,6 +5,11 @@ Mirrors `nvdriver/tools/check_kernel_module.py` for Windows WDDM `.sys` images:
 - PE32+ AMD64, IMAGE_SUBSYSTEM_NATIVE (1), non-zero DriverEntry RVA
 - Kernel hardening: DYNAMIC_BASE, HIGH_ENTROPY_VA, NX_COMPAT, FORCE_INTEGRITY
 - Strict kernel-only PE imports (refuses user-mode / CRT DLLs)
+- HVCI section rules (docs/HVCI_VBS_COMPAT_SPEC.md §5 R1/R2):
+  no writable+executable section; page-aligned `SectionAlignment` and
+  `0x1000`-multiple section virtual addresses
+- HVCI import-function denylist for legacy non-NX pool / mapping DDIs (§5 R3)
+- CFG/CET reporting (§5 R4; CFG half-marked image rejected, CET never gated)
 - Disassembly audit (`llvm-objdump`):
   - Zero unintended SIMD / x87 instructions in kernel code
   - Per-function stack frame allocations <= 1,024 bytes
@@ -24,9 +29,12 @@ from typing import Dict, List, Tuple
 from _pe64_reader import (
     DLL_CHAR_DYNAMIC_BASE,
     DLL_CHAR_FORCE_INTEGRITY,
+    DLL_CHAR_GUARD_CF,
     DLL_CHAR_HIGH_ENTROPY_VA,
     DLL_CHAR_NX_COMPAT,
     IMAGE_FILE_MACHINE_AMD64,
+    IMAGE_SCN_MEM_EXECUTE,
+    IMAGE_SCN_MEM_WRITE,
     IMAGE_SUBSYSTEM_NATIVE,
     Pe64Image,
     parse_pe64,
@@ -44,6 +52,35 @@ ALLOWED_KERNEL_DLLS = {
     "fltmgr.sys",
     "cng.sys",
 }
+
+# HVCI-impacted legacy pool / section / mapping DDIs the driver must not import
+# (Microsoft Learn "Implement Memory Integrity Compatible Code", summarised in
+# docs/HVCI_VBS_COMPAT_SPEC.md §1.1 and §5 R3). `ExAllocatePoolWithQuota*` is
+# matched by prefix; `ExAllocatePool2`/`ExAllocatePool3` are NX-flagged modern
+# APIs and are not denied here.
+FORBIDDEN_IMPORT_FUNCTIONS = frozenset(
+    {
+        "ExAllocatePool",
+        "ExAllocatePoolWithTag",
+        "ExInitializeNPagedLookasideList",
+        "ExInitializeLookasideListEx",
+        "MmMapLockedPages",
+        "MmMapLockedPagesSpecifyCache",
+        "MmProtectMdlSystemAddress",
+        "ZwAllocateVirtualMemory",
+        "ZwCreateSection",
+        "ZwMapViewOfSection",
+        "NtCreateSection",
+        "NtMapViewOfSection",
+    }
+)
+FORBIDDEN_IMPORT_FUNCTION_PREFIXES = ("ExAllocatePoolWithQuota",)
+
+# CET shadow-stack link mark (`/CETCOMPAT`) is not gated: the PE encoding is
+# still an OPEN question (docs/HVCI_VBS_COMPAT_SPEC.md §6 Q2). Report the
+# current unmarked state honestly; claiming stack-protection coverage requires
+# the mark plus a no-violation code audit.
+CET_COMPAT_UNMARKED = "not-marked"
 
 # Windows x64 kernel mode saves baseline XMM integer state across traps,
 # but forbids extended AVX/AVX-512 (ymm/zmm), x87/MMX, and floating-point arithmetic
@@ -99,9 +136,9 @@ def audit_disassembly(disasm: str) -> Tuple[List[str], int, List[str]]:
     return errors, largest_stack, simd_hits
 
 
-def audit_pe_image(img: Pe64Image, disasm: str | None = None) -> Dict[str, object]:
+def _audit_headers(img: Pe64Image) -> List[str]:
+    """Machine, subsystem, entry RVA and required DllCharacteristics."""
     errors: List[str] = []
-
     if img.machine != IMAGE_FILE_MACHINE_AMD64:
         errors.append(f"expected AMD64 machine 0x8664, got 0x{img.machine:x}")
     if img.subsystem != IMAGE_SUBSYSTEM_NATIVE:
@@ -118,13 +155,89 @@ def audit_pe_image(img: Pe64Image, disasm: str | None = None) -> Dict[str, objec
     for name, bit in required_flags:
         if (img.dll_characteristics & bit) == 0:
             errors.append(f"missing required kernel DllCharacteristics flag: {name}")
+    return errors
 
+
+def _audit_sections(img: Pe64Image) -> List[str]:
+    """HVCI section rules: no RWX section, page-multiple alignment."""
+    errors: List[str] = []
+    rwx_mask = IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_WRITE
+    for sec in img.sections:
+        if (sec.characteristics & rwx_mask) == rwx_mask:
+            errors.append(
+                f"section '{sec.name}' is both writable and executable "
+                f"(MEM_WRITE|MEM_EXECUTE, characteristics=0x{sec.characteristics:08x})"
+            )
+
+    section_alignment = img.section_alignment
+    if section_alignment < 0x1000:
+        errors.append(
+            f"section alignment 0x{section_alignment:x} is below PAGE_SIZE (0x1000)"
+        )
+    elif section_alignment & (section_alignment - 1):
+        errors.append(
+            f"section alignment 0x{section_alignment:x} is not a power of two"
+        )
+    for sec in img.sections:
+        if sec.virtual_size > 0 and sec.virtual_address % 0x1000 != 0:
+            errors.append(
+                f"section '{sec.name}' virtual address 0x{sec.virtual_address:x} "
+                "is not 0x1000-aligned"
+            )
+        if (
+            section_alignment > 0
+            and sec.virtual_size > 0
+            and sec.virtual_address % section_alignment != 0
+        ):
+            errors.append(
+                f"section '{sec.name}' virtual address 0x{sec.virtual_address:x} "
+                f"is not aligned to SectionAlignment 0x{section_alignment:x}"
+            )
+    return errors
+
+
+def _audit_imports(img: Pe64Image) -> List[str]:
+    """Kernel-only import DLLs plus HVCI-impacted function denylist."""
+    errors: List[str] = []
     forbidden_dlls: List[str] = []
     for dll_name in img.imports:
         if dll_name.lower() not in ALLOWED_KERNEL_DLLS:
             forbidden_dlls.append(dll_name)
     if forbidden_dlls:
         errors.append(f"forbidden non-kernel PE import DLL(s): {', '.join(sorted(forbidden_dlls))}")
+
+    forbidden_functions: List[str] = []
+    for dll_name, funcs in img.imports.items():
+        for func_name in funcs:
+            if (
+                func_name in FORBIDDEN_IMPORT_FUNCTIONS
+                or func_name.startswith(FORBIDDEN_IMPORT_FUNCTION_PREFIXES)
+            ):
+                forbidden_functions.append(f"{dll_name}!{func_name}")
+    if forbidden_functions:
+        errors.append(
+            "forbidden HVCI-impacted PE import function(s): "
+            + ", ".join(sorted(forbidden_functions))
+        )
+    return errors
+
+
+def _audit_load_config(img: Pe64Image) -> List[str]:
+    """Reject a half-marked CFG image (GUARD_CF without a CFG table)."""
+    if (img.dll_characteristics & DLL_CHAR_GUARD_CF) and not img.load_config_cfg_table_present:
+        return [
+            "GUARD_CF DllCharacteristics bit set without a load-config CFG "
+            "table (half-marked image: CFG link flag without instrumentation)"
+        ]
+    return []
+
+
+def audit_pe_image(img: Pe64Image, disasm: str | None = None) -> Dict[str, object]:
+    errors: List[str] = []
+    errors.extend(_audit_headers(img))
+    errors.extend(_audit_sections(img))
+    errors.extend(_audit_imports(img))
+    errors.extend(_audit_load_config(img))
 
     largest_stack = 0
     simd_count = 0
@@ -139,7 +252,12 @@ def audit_pe_image(img: Pe64Image, disasm: str | None = None) -> Dict[str, objec
         "machine": f"0x{img.machine:04x}",
         "subsystem": img.subsystem,
         "entry_rva": f"0x{img.entry_rva:x}",
+        "section_alignment": f"0x{img.section_alignment:x}",
+        "file_alignment": f"0x{img.file_alignment:x}",
         "dll_characteristics": f"0x{img.dll_characteristics:04x}",
+        "guard_cf": bool(img.dll_characteristics & DLL_CHAR_GUARD_CF),
+        "load_config_cfg_table_present": img.load_config_cfg_table_present,
+        "cet_compat": CET_COMPAT_UNMARKED,
         "import_dlls": {k: len(v) for k, v in img.imports.items()},
         "largest_stack": largest_stack,
         "simd_instructions": simd_count,

@@ -1,0 +1,4 @@
+# F7-class pin: disarm() must never rewind the completed-present fence.
+# Owning suite: fuzz_flip_mutation_pins::completed_fence_never_rewinds_across_disarm
+suite=cargo test -p nv-win-core --test fuzz_flip_mutation_pins completed_fence_never_rewinds_across_disarm
+expect=KILLED
