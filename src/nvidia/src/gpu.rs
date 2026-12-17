@@ -51,6 +51,7 @@ pub mod stop_budget_model;
 pub mod submit_model;
 pub mod sync_timeline;
 pub mod telemetry;
+pub mod telemetry_snapshot_codec;
 pub mod umd_submit_valid;
 pub mod vbios_rom;
 pub mod video_engine_model;
