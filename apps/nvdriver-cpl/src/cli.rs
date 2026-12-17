@@ -104,6 +104,7 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
         "policy" | "video" | "memory" | "bar-init" => Ok(offline_model_text(command)),
         "taskmgr" => taskmgr_text(backend, filtered.get(1)),
         "frame-stats" => frame_stats_command(&filtered[1..], json),
+        "hud" => hud_command(&filtered[1..], backend, json),
         "display" => display(backend, &filtered[1..]),
         "profiles" => profiles(&filtered[1..], profile_file.as_deref()),
         "unlocks" => unlocks(backend, filtered.get(1)),
@@ -181,6 +182,7 @@ fn typed_json(
                 backend.is_mock(),
             ))
         }
+        "hud" => hud_command(args, backend, true),
         "frame-stats" => frame_stats_command(args, true),
         "display" => {
             if args.first().is_some_and(|arg| arg == "status") {
@@ -875,6 +877,7 @@ fn help() -> String {
         "  driver list                    list fixture Driver Store packages (mock only, read-only)",
         "  driver plan install|rollback|delete|disable TARGET  print dry-run PnPUtil plan (spawns nothing)",
         "  frame-stats FILE              estimate displayed-frame cadence from a timestamp fixture (no capture)",
+        "  hud show                      print the desktop HUD view model (no window/capture/injection)",
         "  tuning [show|check KEY=VALUE] inspect tuning state or validate a request",
         "  --mock                        select the deterministic offline mock backend",
         "",
@@ -904,6 +907,41 @@ fn offline_model_text(command: &str) -> String {
             "Synthetic offline BAR/init plan ({})\n  Cold-boot plan steps: {}\n  Hardware actions executed: no\n",
             model.architecture, model.bar_init_step_count
         ),
+    }
+}
+
+fn hud_command(
+    args: &[String],
+    backend: &mut dyn GpuControlBackend,
+    json: bool,
+) -> Result<String, String> {
+    if args != ["show".to_owned()] {
+        return Err("usage: hud show [--json]".to_owned());
+    }
+    let source = if backend.is_mock() {
+        crate::source::Source::Mock
+    } else {
+        crate::source::Source::BackendQuery
+    };
+    let (sample, stale) = match resolve_adapter(backend, None)
+        .and_then(|adapter_id| backend.telemetry(adapter_id).map_err(display_error))
+    {
+        Ok(sample) => (sample, false),
+        Err(_) => (Telemetry::default(), true),
+    };
+    let model = crate::hud::HudModel::from_telemetry(
+        &sample,
+        if stale {
+            crate::source::Source::Unavailable
+        } else {
+            source
+        },
+        stale,
+    );
+    if json {
+        Ok(crate::json::hud(&model))
+    } else {
+        Ok(model.render_lines().join("\n") + "\n")
     }
 }
 
@@ -2123,6 +2161,28 @@ mod tests {
         .is_err());
         assert!(run(&["frame-stats".into()], &mut backend).is_err());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn hud_show_prints_model_with_source_and_stale_badges() {
+        let mut backend = MockBackend::default();
+        let text = run(&["hud".into(), "show".into()], &mut backend).unwrap();
+        assert!(text.contains("Desktop HUD view model (no window opened; no capture, injection, or input hook)"));
+        assert!(text.contains("Source: mock (deterministic offline fixture)"));
+        assert!(text.contains("Stale: no"));
+        assert!(text.contains("Temperature: 42 C [mock]"));
+        assert!(text.contains("VRAM used/total: 772 / 8192 MiB [mock]"));
+        let json = run(
+            &["--json".into(), "hud".into(), "show".into()],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(json.contains("\"command\":\"hud\",\"action\":\"show\",\"ok\":true"));
+        assert!(json.contains("\"source_banner\":\"Source: mock (deterministic offline fixture)\""));
+        assert!(json.contains("\"stale\":false"));
+        assert!(json.contains("\"label\":\"SM clock\",\"value_text\":\"1800 MHz\",\"source\":\"mock\",\"available\":true"));
+        assert!(run(&["hud".into()], &mut backend).is_err());
+        assert!(run(&["hud".into(), "show".into(), "extra".into()], &mut backend).is_err());
     }
 
     #[test]

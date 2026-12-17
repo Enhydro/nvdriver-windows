@@ -358,6 +358,29 @@ pub fn driver_plan(
     )
 }
 
+pub fn hud(model: &crate::hud::HudModel) -> String {
+    let rows = model
+        .rows
+        .iter()
+        .map(|row| {
+            format!(
+                "{{\"label\":{},\"value_text\":{},\"source\":{},\"available\":{}}}",
+                quote(row.label),
+                quote(&row.value_text),
+                quote(row.source.label()),
+                row.value_text != "N/A"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"command\":\"hud\",\"action\":\"show\",\"ok\":true,\"source_banner\":{},\"stale\":{},\"rows\":[{}]}}\n",
+        quote(&model.source_banner),
+        model.stale,
+        rows
+    )
+}
+
 pub fn frame_stats(stats: &crate::frame_stats::FrameStats) -> String {
     let number = |value: Option<f64>| {
         value.map_or_else(|| "null".to_owned(), |value| format!("{value:.3}"))
