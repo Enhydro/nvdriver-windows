@@ -94,18 +94,27 @@ fn validate_sizes(source: Size, target: Size) -> Result<(), ScaleError> {
     Ok(())
 }
 
-fn centered_offsets(
-    area: Size,
-    viewport_width: u32,
-    viewport_height: u32,
-) -> Result<(u32, u32), ScaleError> {
-    if viewport_width > area.width || viewport_height > area.height {
+fn centered_viewport(target: Size, width: u32, height: u32) -> Result<Viewport, ScaleError> {
+    if width == 0 || height == 0 {
+        return Err(ScaleError::DegenerateViewport);
+    }
+    if width > target.width || height > target.height {
         return Err(ScaleError::Overflow);
     }
-    Ok((
-        (area.width - viewport_width) / 2,
-        (area.height - viewport_height) / 2,
-    ))
+    Ok(Viewport {
+        x: (target.width - width) / 2,
+        y: (target.height - height) / 2,
+        width,
+        height,
+    })
+}
+
+fn plan_with(mode: ScaleMode, viewport: Viewport, integer_factor: Option<u32>) -> ViewportPlan {
+    ViewportPlan {
+        mode,
+        viewport,
+        integer_factor,
+    }
 }
 
 /// Stretched full-bleed viewport covering the entire target.
@@ -126,13 +135,7 @@ pub fn centered(source: Size, target: Size) -> Result<Viewport, ScaleError> {
     if source.width > target.width || source.height > target.height {
         return Err(ScaleError::SourceExceedsTarget);
     }
-    let (x, y) = centered_offsets(target, source.width, source.height)?;
-    Ok(Viewport {
-        x,
-        y,
-        width: source.width,
-        height: source.height,
-    })
+    centered_viewport(target, source.width, source.height)
 }
 
 /// Largest aspect-true rectangle fitting inside target, centered.
@@ -148,25 +151,28 @@ pub fn aspect_fit(source: Size, target: Size) -> Result<Viewport, ScaleError> {
     let rhs = target_h.checked_mul(source_w).ok_or(ScaleError::Overflow)?;
     let (width, height) = if lhs <= rhs {
         // Width-limited: keep full target width, floor matching height.
-        let height = target_w.checked_mul(source_h).ok_or(ScaleError::Overflow)? / source_w;
+        let height = lhs / source_w;
         (target_w, height)
     } else {
         // Height-limited: keep full target height, floor matching width.
-        let width = target_h.checked_mul(source_w).ok_or(ScaleError::Overflow)? / source_h;
+        let width = rhs / source_h;
         (width, target_h)
     };
-    if width == 0 || height == 0 {
-        return Err(ScaleError::DegenerateViewport);
-    }
     let width = u32::try_from(width).map_err(|_| ScaleError::Overflow)?;
     let height = u32::try_from(height).map_err(|_| ScaleError::Overflow)?;
-    let (x, y) = centered_offsets(target, width, height)?;
-    Ok(Viewport {
-        x,
-        y,
-        width,
-        height,
-    })
+    centered_viewport(target, width, height)
+}
+
+fn scaled_size(source: Size, factor: u32) -> Result<(u32, u32), ScaleError> {
+    let width = u64::from(source.width)
+        .checked_mul(u64::from(factor))
+        .ok_or(ScaleError::Overflow)?;
+    let height = u64::from(source.height)
+        .checked_mul(u64::from(factor))
+        .ok_or(ScaleError::Overflow)?;
+    let width = u32::try_from(width).map_err(|_| ScaleError::Overflow)?;
+    let height = u32::try_from(height).map_err(|_| ScaleError::Overflow)?;
+    Ok((width, height))
 }
 
 /// Integer scaling: factor = floor(min(target_w/source_w,
@@ -178,24 +184,9 @@ pub fn integer_scaled(source: Size, target: Size) -> Result<(Viewport, u32), Sca
     if factor == 0 {
         return Err(ScaleError::IntegerFactorBelowOne);
     }
-    let width_u64 = u64::from(source.width)
-        .checked_mul(u64::from(factor))
-        .ok_or(ScaleError::Overflow)?;
-    let height_u64 = u64::from(source.height)
-        .checked_mul(u64::from(factor))
-        .ok_or(ScaleError::Overflow)?;
-    let width = u32::try_from(width_u64).map_err(|_| ScaleError::Overflow)?;
-    let height = u32::try_from(height_u64).map_err(|_| ScaleError::Overflow)?;
-    let (x, y) = centered_offsets(target, width, height)?;
-    Ok((
-        Viewport {
-            x,
-            y,
-            width,
-            height,
-        },
-        factor,
-    ))
+    let (width, height) = scaled_size(source, factor)?;
+    let viewport = centered_viewport(target, width, height)?;
+    Ok((viewport, factor))
 }
 
 /// Plan a viewport for the requested scaling mode.
@@ -206,28 +197,12 @@ pub fn plan_viewport(
 ) -> Result<ViewportPlan, ScaleError> {
     validate_sizes(source, target)?;
     match mode {
-        ScaleMode::Stretched => Ok(ViewportPlan {
-            mode,
-            viewport: stretched(source, target)?,
-            integer_factor: None,
-        }),
-        ScaleMode::Centered => Ok(ViewportPlan {
-            mode,
-            viewport: centered(source, target)?,
-            integer_factor: None,
-        }),
-        ScaleMode::AspectFit => Ok(ViewportPlan {
-            mode,
-            viewport: aspect_fit(source, target)?,
-            integer_factor: None,
-        }),
+        ScaleMode::Stretched => Ok(plan_with(mode, stretched(source, target)?, None)),
+        ScaleMode::Centered => Ok(plan_with(mode, centered(source, target)?, None)),
+        ScaleMode::AspectFit => Ok(plan_with(mode, aspect_fit(source, target)?, None)),
         ScaleMode::Integer => {
             let (viewport, factor) = integer_scaled(source, target)?;
-            Ok(ViewportPlan {
-                mode,
-                viewport,
-                integer_factor: Some(factor),
-            })
+            Ok(plan_with(mode, viewport, Some(factor)))
         }
     }
 }
