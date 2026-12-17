@@ -45,8 +45,14 @@ FORBIDDEN_IO_TOKENS = (
     "as_mut_ptr()",
     "as *mut ",
     "write(",
+    "MmMapIoSpace(",
     "MmMapIoSpaceEx(",
     "MmMapLockedPages",
+    "MmAllocateContiguousMemory",
+    "DxgkCbMapMemory(",
+    "READ_REGISTER_",
+    "WRITE_REGISTER_",
+    "WRITE_PORT_",
     "write_bytes(",
     "KeDelayExecutionThread(",
     "KeStallExecutionProcessor(",
@@ -238,6 +244,26 @@ class G5bExecutorContractTests(unittest.TestCase):
         for token in FORBIDDEN_IO_TOKENS:
             synthetic = f"fn synthetic() {{\n    {token}\n}}\n"
             self.assertIn(token, forbidden_io_hits(synthetic), token)
+
+    def test_whole_file_pin_rejects_mapping_and_port_io_families(self):
+        synthetic_calls = (
+            "let _ = MmMapIoSpace(phys, size, MmNonCached);",
+            "let _ = MmMapIoSpaceEx(phys, size, PAGE_READWRITE);",
+            "let _ = MmMapLockedPagesSpecifyCache(mdl, 0, MmNonCached, null, 0, 0);",
+            "let _ = MmMapLockedPagesWithReservedMapping(addr, tag, mdl, cache);",
+            "let _ = MmAllocateContiguousMemory(size, high);",
+            "let _ = MmAllocateContiguousMemorySpecifyCache(size, low, high, 0, MmNonCached);",
+            "let _ = DxgkCbMapMemory(handle, addr, size, 0, 0, 0, 0);",
+            "let _ = READ_REGISTER_ULONG(addr);",
+            "let _ = READ_REGISTER_BUFFER_ULONG(addr, buf, n);",
+            "WRITE_REGISTER_ULONG(addr, v);",
+            "WRITE_REGISTER_BUFFER_ULONG(addr, buf, n);",
+            "WRITE_PORT_ULONG(port, v);",
+            "WRITE_PORT_BUFFER_ULONG(port, buf, n);",
+        )
+        for call in synthetic_calls:
+            synthetic = f"fn synthetic() {{\n    {call}\n}}\n"
+            self.assertTrue(forbidden_io_hits(synthetic), call)
 
     def test_whole_file_pin_ignores_comments_and_strings(self):
         synthetic = (
