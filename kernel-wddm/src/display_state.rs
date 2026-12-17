@@ -300,6 +300,7 @@ impl DisplayState {
     /// In-place initialization for the zeroed pool context. Returns `false`
     /// only if the FSM constructor refuses its fixed policy (cannot happen
     /// with the nonzero default debounce; caller fails allocation closed).
+    #[inline(never)] // PE stack gate: keep this frame separate from add_device
     pub fn init_in_place(&mut self) -> bool {
         let Ok(hotplug) =
             HotplugFsm::new(HpdAwareness::AlwaysConnected, HPD_DEFAULT_DEBOUNCE_TICKS)
@@ -308,7 +309,7 @@ impl DisplayState {
         };
         self.edid_retained = EdidRetention::EMPTY;
         self.sink_facts = SinkFacts::NONE;
-        self.custom_modes = ModeList::new();
+        self.custom_modes.init_empty();
         self.custom_totals = [(0, 0); MAX_MODES];
         self.viewport_plan = None;
         self.hotplug = hotplug;

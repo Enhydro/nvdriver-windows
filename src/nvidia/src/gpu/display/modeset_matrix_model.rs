@@ -623,6 +623,7 @@ fn collect_cta_supplementals(
 /// choices (the advisory DSC column is deliberately ignored). Output is
 /// deduplicated on (w, h, hz) and capped at `out.len()`; returns the count
 /// written. Any EDID validation error propagates (fail-closed).
+#[inline(never)] // PE stack gate: keep this frame separate from recommend_monitor_modes
 pub fn collect_edid_supplemental_modes(
     edid: &[u8],
     bpp: u32,

@@ -434,6 +434,7 @@ unsafe fn add_supplemental_modes(
 ///
 /// IRQL: PASSIVE_LEVEL. Snapshot under a brief `state_lock` hold; mode-set
 /// callbacks run outside the lock; no under-lock allocation/RPC/wait.
+#[inline(never)] // PE stack gate: keep this frame separate from the DDI wrapper frame
 pub unsafe extern "system" fn recommend_monitor_modes(ctx: Pvoid, args: Pvoid) -> Status {
     if ctx.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();

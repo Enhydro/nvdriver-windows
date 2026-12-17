@@ -62,6 +62,17 @@ impl ModeList {
         }
     }
 
+    /// Resets to empty in place. Building `[None; MAX_MODES]` by value and
+    /// assigning it materializes a >1 KiB stack temp when inlined into KMD
+    /// init paths under LTO (PE stack gate); per-element stores do not.
+    pub fn init_empty(&mut self) {
+        for mode in self.modes.iter_mut() {
+            *mode = None;
+        }
+        self.len = 0;
+        self.vrr_range = None;
+    }
+
     pub fn len(&self) -> usize {
         self.len
     }
@@ -465,6 +476,29 @@ fn push_decimal(out: &mut [u8], mut pos: usize, mut v: u32) -> usize {
 mod tests {
     use super::super::edid as edid_mod;
     use super::*;
+
+    #[test]
+    fn init_empty_clears_filled_list() {
+        let mut list = ModeList::new();
+        let mode = Mode {
+            width: 1920,
+            height: 1080,
+            refresh_hz: 60,
+            pixel_clock_khz: 148_500,
+            hsync_positive: true,
+            vsync_positive: true,
+            interlaced: false,
+            preferred: true,
+            source: ModeSource::Dtd,
+        };
+        assert!(list.push(mode));
+        assert_eq!(list.len(), 1);
+        list.init_empty();
+        assert_eq!(list.len(), 0);
+        assert!(list.is_empty());
+        assert!(list.modes.iter().all(Option::is_none));
+        assert!(list.vrr_range.is_none());
+    }
 
     fn fix_sum(block: &mut [u8]) {
         let mut sum: u32 = 0;
