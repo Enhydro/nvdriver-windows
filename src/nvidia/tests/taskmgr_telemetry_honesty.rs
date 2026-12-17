@@ -4,8 +4,12 @@
 //! execute the KMD, call RM, or inspect a device.
 
 use nv_win_core::gpu::chip_arch::ArchFamily;
-use nv_win_core::gpu::nvml_policy_model::{policy_for, report_from_snapshot, PcieGen};
+use nv_win_core::gpu::ecc_report::EccReport;
+use nv_win_core::gpu::nvml_policy_model::{
+    policy_for, report_from_snapshot, PcieGen, PowerLimitSource,
+};
 use nv_win_core::gpu::telemetry::{to_adapter_perfdata, GpuTelemetrySnapshot};
+use nv_win_core::gpu::telemetry_snapshot_codec::TelemetrySnapshotPayload;
 
 const DXGK: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
 const DXGK_PERF_AVAIL: &str = include_str!("../../../kernel-wddm/src/dxgk/perf_availability.rs");
@@ -135,10 +139,13 @@ fn nvml_report_distinguishes_sensor_samples_from_policy_fallback() {
     assert_eq!(report.memory_clock_khz, None);
     assert_eq!(report.pcie_gen, None);
     assert_eq!(report.pcie_bandwidth_gbit_s, None);
-    // This is a policy default, not a sensor reading; keep the source distinction explicit.
+    // A policy default is labeled POLICY data, never an effective/current limit.
     assert_eq!(snapshot.power_limit_mw, None);
+    assert_eq!(report.effective_power_limit_mw, None);
+    assert_eq!(report.power_limit_source, PowerLimitSource::PolicyDefault);
+    assert_eq!(report.policy_power_limit.current_mw, None);
     assert_eq!(
-        report.effective_power_limit_mw,
+        report.policy_power_limit.policy_default_mw,
         Some(policy_for(arch).power.default_mw)
     );
 }
@@ -434,11 +441,53 @@ fn node_frequency_fields_are_live_rm_samples_or_unavailable() {
 }
 
 #[test]
-#[ignore = "known divergence: report_from_snapshot promotes the generation policy default into effective_power_limit_mw when the telemetry snapshot has no limit"]
 fn nvml_report_does_not_present_policy_default_as_live_power_limit() {
     let snapshot = GpuTelemetrySnapshot::default();
     let report = report_from_snapshot(ArchFamily::Ampere, &snapshot, false, false);
     assert_eq!(report.effective_power_limit_mw, None);
+}
+
+#[test]
+fn report_and_snapshot_builders_agree_on_live_only_effective_limit() {
+    // Cross-pin: both core report builders use the exact same no-promotion
+    // rule for effective_power_limit_mw (live snapshot value or None).
+    for arch in [
+        ArchFamily::Ampere,
+        ArchFamily::Ada,
+        ArchFamily::Blackwell2,
+        ArchFamily::Rubin,
+    ] {
+        let policy = policy_for(arch);
+        for live_limit in [None, Some(0), Some(275_000)] {
+            let snapshot = GpuTelemetrySnapshot {
+                power_limit_mw: live_limit,
+                ..GpuTelemetrySnapshot::default()
+            };
+            let report = report_from_snapshot(arch, &snapshot, false, false);
+            let payload = TelemetrySnapshotPayload::from_snapshot(
+                Some(arch),
+                false,
+                snapshot,
+                &policy,
+                EccReport::unavailable(),
+            );
+            assert_eq!(report.effective_power_limit_mw, live_limit, "{arch:?}");
+            assert_eq!(
+                payload.effective_power_limit_mw, live_limit,
+                "{arch:?} live={live_limit:?}"
+            );
+            assert_eq!(
+                report.effective_power_limit_mw, payload.effective_power_limit_mw,
+                "{arch:?} live={live_limit:?}"
+            );
+            let expected_source = match live_limit {
+                Some(_) => PowerLimitSource::Live,
+                None if policy.power.present() => PowerLimitSource::PolicyDefault,
+                None => PowerLimitSource::Unavailable,
+            };
+            assert_eq!(report.power_limit_source, expected_source, "{arch:?}");
+        }
+    }
 }
 
 #[test]

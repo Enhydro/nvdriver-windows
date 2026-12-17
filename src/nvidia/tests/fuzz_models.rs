@@ -3086,9 +3086,10 @@ fn fuzz_mst_vcpi_pbn_and_routing() {
 fn fuzz_nvml_policy_random_inputs() {
     use nv_win_core::gpu::chip_arch::ArchFamily;
     use nv_win_core::gpu::nvml_policy_model::{
-        clamp_clock_khz, clamp_power_limit, evaluate_throttle, policy_for, report_from_snapshot,
-        ClockDomain, EccState, EccStatus, EccVolatility, NvmlPolicyError, PState, PcieGen,
-        ThrottleInputs, THROTTLE_REASON_GPU_IDLE, THROTTLE_THERMAL_MASK,
+        clamp_clock_khz, clamp_power_limit, decode_pstate_reply, evaluate_throttle, policy_for,
+        power_limit_report, report_from_snapshot, ClockDomain, EccState, EccStatus, EccVolatility,
+        NvmlPolicyError, PState, PcieGen, PowerLimitSource, ThrottleInputs,
+        THROTTLE_REASON_GPU_IDLE, THROTTLE_THERMAL_MASK,
     };
     use nv_win_core::gpu::telemetry::GpuTelemetrySnapshot;
 
@@ -3148,6 +3149,15 @@ fn fuzz_nvml_policy_random_inputs() {
     }
     assert_eq!(PState::new(16), None);
     assert_eq!(PState::new(u8::MAX), None);
+    for mask in [0u32, 1, 2, 3, 1 << 15, 1 << 16, 0x8000_0001, u32::MAX] {
+        let low = mask & 0x0000_FFFF;
+        let want = low != 0 && low.is_power_of_two() && mask == low;
+        let decoded = decode_pstate_reply(mask);
+        assert_eq!(decoded.is_some(), want, "mask={mask:#x}");
+        if let Some(state) = decoded {
+            assert_eq!(u32::from(state.index()), low.trailing_zeros());
+        }
+    }
 
     let mut rng = XorShift::new(0xD0_00B0);
     for _ in 0..512 {
@@ -3254,9 +3264,17 @@ fn fuzz_nvml_policy_random_inputs() {
         let report = report_from_snapshot(arch, &snapshot, rng.boolean(), rng.boolean());
         assert_eq!(report.arch, arch);
         assert_eq!(report.temperature_deci_c, snapshot.temperature_deci_c);
-        if snapshot.power_limit_mw.is_none() && !policy_for(arch).power.present() {
-            assert_eq!(report.effective_power_limit_mw, None);
+        assert_eq!(report.effective_power_limit_mw, snapshot.power_limit_mw);
+        let expected_power_limit = power_limit_report(&policy_for(arch), snapshot.power_limit_mw);
+        assert_eq!(report.policy_power_limit, expected_power_limit);
+        assert_eq!(report.power_limit_source, expected_power_limit.source);
+        if snapshot.power_limit_mw.is_some() {
+            assert_eq!(report.power_limit_source, PowerLimitSource::Live);
         }
+        let mask = rng.u32v();
+        let low = mask & 0x0000_FFFF;
+        let want_pstate = low != 0 && low.is_power_of_two() && mask == low;
+        assert_eq!(decode_pstate_reply(mask).is_some(), want_pstate);
         if let (Some(generation), Some(lanes)) = (report.pcie_gen, report.pcie_lanes) {
             assert_eq!(
                 report.pcie_bandwidth_gbit_s,
