@@ -80,28 +80,68 @@ impl RmLink for FakeRm {
     }
 }
 
-fn dtd(
-    pclk: u32,
-    w: u32,
-    hb: u32,
-    hf: u32,
-    hs: u32,
-    h: u32,
-    vb: u32,
-    vf: u32,
-    vs: u32,
-) -> DetailedTiming {
+/// Timing parameters for [`dtd`]; grouped so call sites read by field name.
+#[derive(Clone, Copy)]
+struct DtdParams {
+    pixel_clock_khz: u32,
+    width: u32,
+    hblank: u32,
+    hsync_offset: u32,
+    hsync_width: u32,
+    height: u32,
+    vblank: u32,
+    vsync_offset: u32,
+    vsync_width: u32,
+}
+
+const DTD_1080P: DtdParams = DtdParams {
+    pixel_clock_khz: 148_500,
+    width: 1920,
+    hblank: 280,
+    hsync_offset: 88,
+    hsync_width: 44,
+    height: 1080,
+    vblank: 45,
+    vsync_offset: 4,
+    vsync_width: 5,
+};
+
+const DTD_720P: DtdParams = DtdParams {
+    pixel_clock_khz: 74_250,
+    width: 1280,
+    hblank: 370,
+    hsync_offset: 110,
+    hsync_width: 40,
+    height: 720,
+    vblank: 30,
+    vsync_offset: 5,
+    vsync_width: 5,
+};
+
+const DTD_4K: DtdParams = DtdParams {
+    pixel_clock_khz: 594_000,
+    width: 3840,
+    hblank: 560,
+    hsync_offset: 176,
+    hsync_width: 88,
+    height: 2160,
+    vblank: 90,
+    vsync_offset: 8,
+    vsync_width: 10,
+};
+
+fn dtd(p: DtdParams) -> DetailedTiming {
     DetailedTiming {
-        pixel_clock_khz: pclk,
-        hactive: w,
-        hblank: hb,
-        hsync_offset: hf,
-        hsync_width: hs,
+        pixel_clock_khz: p.pixel_clock_khz,
+        hactive: p.width,
+        hblank: p.hblank,
+        hsync_offset: p.hsync_offset,
+        hsync_width: p.hsync_width,
         hsync_positive: true,
-        vactive: h,
-        vblank: vb,
-        vsync_offset: vf,
-        vsync_width: vs,
+        vactive: p.height,
+        vblank: p.vblank,
+        vsync_offset: p.vsync_offset,
+        vsync_width: p.vsync_width,
         vsync_positive: true,
         interlaced: false,
         hsize_mm: 0,
@@ -110,8 +150,8 @@ fn dtd(
 }
 
 fn reuse_plan() -> TransitionPlan {
-    let d1080 = dtd(148_500, 1920, 280, 88, 44, 1080, 45, 4, 5);
-    let d720 = dtd(74_250, 1280, 370, 110, 40, 720, 30, 5, 5);
+    let d1080 = dtd(DTD_1080P);
+    let d720 = dtd(DTD_720P);
     let modes1080 = modes_from_dtds(&[d1080]);
     let modes720 = modes_from_dtds(&[d720]);
     let from = modes1080[0].unwrap();
@@ -126,8 +166,8 @@ fn reuse_plan() -> TransitionPlan {
 }
 
 fn retrain_plan() -> TransitionPlan {
-    let d720 = dtd(74_250, 1280, 370, 110, 40, 720, 30, 5, 5);
-    let d4k = dtd(594_000, 3840, 560, 176, 88, 2160, 90, 8, 10);
+    let d720 = dtd(DTD_720P);
+    let d4k = dtd(DTD_4K);
     let modes720 = modes_from_dtds(&[d720]);
     let modes4k = modes_from_dtds(&[d4k]);
     let from = modes720[0].unwrap();

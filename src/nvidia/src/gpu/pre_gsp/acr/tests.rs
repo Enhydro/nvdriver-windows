@@ -185,7 +185,8 @@ fn bootstrap_fails_on_nonzero_mailbox_and_saturates_wpr_end() {
         Err(NvStatus(0xffff))
     );
 
-    let base = u64::MAX & !(ACR_REGION_ALIGNMENT - 1);
+    // Largest ACR-aligned address below `u64::MAX`.
+    let base = !(ACR_REGION_ALIGNMENT - 1);
     let saturating = AcrWprConfig {
         wpr_base: base,
         wpr_size: ACR_REGION_ALIGNMENT * 2,

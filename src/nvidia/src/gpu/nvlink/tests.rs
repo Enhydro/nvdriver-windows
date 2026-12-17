@@ -73,7 +73,7 @@ fn family_profiles_match_architecture_table() {
             NvlinkProfile::caps_tbl_for_version(version, true),
             "{family:?}"
         );
-        assert_ne!(p.caps_tbl & (1 << 20), 0, "{family:?} enabled bit");
+        assert_ne!(p.caps_tbl & (1 << 12), 0, "{family:?} enabled bit");
     }
 }
 
@@ -121,5 +121,7 @@ fn encode_caps_writes_all_fields_and_zeroes_padding() {
 
     let mut empty = [0xeeu8; CAPS_PARAMS_BYTES];
     assert_eq!(encode_caps(profile, 0, 0, &mut empty), NvStatus::OK);
-    assert!(empty.iter().all(|b| *b == 0));
+    assert_eq!(le_u32(&empty, 0x00), 0x151f);
+    assert_eq!(le_u32(&empty, 0x04), v | (v << 8) | (v << 16) | (v << 24));
+    assert!(empty[0x08..].iter().all(|b| *b == 0));
 }

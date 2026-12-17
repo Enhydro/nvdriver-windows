@@ -244,11 +244,11 @@ fn flip_stream_validates_block_height_code() {
     let bad = flip_request(WindowStorage::BlockLinear {
         block_height_code: 6,
     });
-    assert_eq!(build_window_flip_stream(&bad).is_ok(), false);
+    assert!(!build_window_flip_stream(&bad).is_ok());
     let good = flip_request(WindowStorage::BlockLinear {
         block_height_code: 5,
     });
-    assert_eq!(build_window_flip_stream(&good).is_ok(), true);
+    assert!(build_window_flip_stream(&good).is_ok());
 }
 
 fn encode_with_fresh_buffers(config: &FirstModeset, edid: &[u8; 128]) -> Result<usize, BuildError> {
@@ -351,7 +351,7 @@ fn encode_1080p60_rejects_bad_edid_and_skips_assigned_owner() {
         encode_with_fresh_buffers(&CONFIG, &bad_edid),
         Err(BuildError::Mode(FirstModeError::InvalidEdid))
     );
-    let owner = [0xaaaa_aaaa; OWNER_DWORDS];
+    let owner = [0xaaaa_aaaa_u32; OWNER_DWORDS];
     let mut core = [0x5555_5555; CORE_DWORDS];
     let mut window = [0xcccc_cccc; WINDOW_DWORDS];
     let assigned = FirstModeset {
@@ -365,7 +365,7 @@ fn encode_1080p60_rejects_bad_edid_and_skips_assigned_owner() {
         encode_1080p60(&assigned, &edid, &mut [], &mut core, &mut window),
         Ok(0)
     );
-    assert_eq!(owner, [0xaaaa_aaaa; OWNER_DWORDS]);
+    assert_eq!(owner, [0xaaaa_aaaa_u32; OWNER_DWORDS]);
 }
 
 #[test]

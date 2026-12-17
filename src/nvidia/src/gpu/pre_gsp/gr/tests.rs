@@ -80,18 +80,11 @@ fn start_clears_ctxsw_bit31_and_discovers_context_sizes_and_ltc() {
     assert!(info.fecs_ready);
 
     assert_eq!(io.writes()[0], (FECS_CTXSW_CONTROL, 0x1));
+    assert!(io.writes().contains(&(FECS_METHOD_DATA, WATCHDOG_DATA)));
+    assert!(io.writes().contains(&(FECS_METHOD_PUSH, METHOD_WATCHDOG)));
     assert!(io
         .writes()
-        .iter()
-        .any(|w| *w == (FECS_METHOD_DATA, WATCHDOG_DATA)));
-    assert!(io
-        .writes()
-        .iter()
-        .any(|w| *w == (FECS_METHOD_PUSH, METHOD_WATCHDOG)));
-    assert!(io
-        .writes()
-        .iter()
-        .any(|w| *w == (FECS_HOST_INTERRUPT_ENABLE, FECS_HOST_INTERRUPT_VALUE)));
+        .contains(&(FECS_HOST_INTERRUPT_ENABLE, FECS_HOST_INTERRUPT_VALUE)));
 }
 
 #[test]
@@ -152,5 +145,5 @@ fn zero_context_size_response_fails_closed() {
         start_gr_fecs_and_discover_context(&mut io),
         Err(NvStatus::TIMEOUT)
     );
-    assert!(io.writes().iter().any(|w| *w == (FECS_METHOD_PUSH, 0x16)));
+    assert!(io.writes().contains(&(FECS_METHOD_PUSH, 0x16)));
 }
