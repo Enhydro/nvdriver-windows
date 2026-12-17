@@ -1531,13 +1531,55 @@ impl GspRuntimeSession {
 
     /// `rpc_gsp_rm_alloc_v03_00` (0x28-byte header + params) over the R570 transport; returns the RM status.
     #[inline(never)]
-    fn ampere_rm_alloc_r570(
+    pub(super) fn ampere_rm_alloc_r570(
         &mut self,
         bar0: &mut MappedBar0,
         h: [u32; 4],
         params: &[u8],
     ) -> Result<u32, NvStatus> {
         self.ampere_rm_alloc_r570_to(bar0, h, params, 3_000_000)
+    }
+
+    /// `rpc_free_v03_00` (`NV_VGPU_MSG_FUNCTION_FREE`, 10; nouveau
+    /// GPLv2 `r535_gsp_rpc_rm_free`, `r535/nvrm/alloc.h:22-36` and
+    /// `alloc.c:28-46`): free one RM object under the display client.
+    /// Returns the reply status (0 = success). Used by the S2 ctxdma
+    /// teardown path; no other caller issues object frees.
+    #[inline(never)]
+    pub(super) fn ampere_rm_free_r570(
+        &mut self,
+        bar0: &mut MappedBar0,
+        client: u32,
+        object: u32,
+    ) -> Result<u32, NvStatus> {
+        if client == 0 || object == 0 {
+            return Err(NvStatus::INVALID_ARGUMENT);
+        }
+        let Some(frame) = self.wire_buf.get_mut(..16) else {
+            return Err(NvStatus::INVALID_ARGUMENT);
+        };
+        frame.fill(0);
+        if let Some(dst) = frame.get_mut(0..4) {
+            dst.copy_from_slice(&client.to_le_bytes());
+        }
+        if let Some(dst) = frame.get_mut(8..12) {
+            dst.copy_from_slice(&object.to_le_bytes());
+        }
+        let plen = self.ampere_rpc_r570(bar0, FN_FREE, 16, 3_000_000)?;
+        if plen < 16 {
+            return Err(NvStatus::INVALID_DATA);
+        }
+        let o = nv_win_core::gpu::ga10x_r570::ELEM_HDR_BYTES
+            + nv_win_core::gpu::ga10x_r570::RPC_HDR_BYTES
+            + 12;
+        let status = match self.scratch.get(o..o + 4) {
+            Some(b) => match <[u8; 4]>::try_from(b) {
+                Ok(arr) => u32::from_le_bytes(arr),
+                Err(_) => return Err(NvStatus::INVALID_DATA),
+            },
+            None => return Err(NvStatus::INVALID_DATA),
+        };
+        Ok(status)
     }
 
     #[inline(never)]
@@ -1571,7 +1613,7 @@ impl GspRuntimeSession {
 
     /// `rpc_gsp_rm_control_v03_00` (0x18-byte header + params); the reply params are copied back into `params`.
     #[inline(never)]
-    fn ampere_rm_ctrl_r570(
+    pub(super) fn ampere_rm_ctrl_r570(
         &mut self,
         bar0: &mut MappedBar0,
         client: u32,
@@ -3227,11 +3269,13 @@ impl GspRuntimeSession {
         }
         let code = self.ampere_s2_step2_gmmu_map(cap, request);
         if code != 0 {
+            crate::vblank_chain::note_s2_refusal(state);
             self.ampere_s2_step1_undo(cap, state, request.slot);
             return code;
         }
         let code = self.ampere_s2_step3_ctxdma_bind(cap, request);
         if code != 0 {
+            crate::vblank_chain::note_s2_refusal(state);
             self.ampere_s2_step1_undo(cap, state, request.slot);
             return code;
         }
@@ -3438,45 +3482,20 @@ impl GspRuntimeSession {
         true
     }
 
-    /// Step-1 undo (ladder): free the slot's tile after any
-    /// downstream failure and count the unwind. Never evicts.
+    /// Step-1 undo (ladder): free the failed slot through the M1
+    /// execute-then-apply teardown seat (free ctxdma -> leaf-only
+    /// unmap -> slot free) and count the unwind only when every
+    /// hardware action succeeded. Never evicts; session caller
+    /// reserves persist (F-A10) and other slots/planner/arena/
+    /// window remain for the session.
     fn ampere_s2_step1_undo(
         &mut self,
         cap: &mut dyn nv_win_core::gpu::display::scanout_register_model::S2StepIo,
         state: &mut crate::vblank_chain::VblankChainState,
         slot: usize,
     ) {
-        use nv_win_core::gpu::display::scanout_register_model::UnwindAction;
-        if slot < self.s2_slots.len() {
-            if let Some(mut taken) = self.s2_slots[slot].take() {
-                // Truthful counter (P3): count the unwind only
-                // when every unwind action succeeded. Session
-                // caller reserves persist (F-A10); steps 2-3
-                // state unwinds in exact reverse (Q5).
-                let mut ok = true;
-                if let Some(steps) = taken.steps.as_mut() {
-                    loop {
-                        match steps.unwind_next() {
-                            Some(UnwindAction::FreeCtxdma(h)) => {
-                                ok &= cap.free_ctxdma(h).is_ok();
-                            }
-                            Some(UnwindAction::UnmapGmmu(plan)) => {
-                                ok &= self.ampere_s2_clear_arena(&plan);
-                            }
-                            Some(UnwindAction::UndoStep1) => {}
-                            None => break,
-                        }
-                    }
-                }
-                if let Some(planner) = self.s2_planner.as_mut() {
-                    ok &= planner.free(taken.handle).is_ok();
-                } else {
-                    ok = false;
-                }
-                if ok {
-                    crate::vblank_chain::note_unwind(state);
-                }
-            }
+        if super::ampere_s2_teardown::ampere_s2_teardown_slot(self, cap, state, slot) {
+            crate::vblank_chain::note_unwind(state);
         }
     }
 

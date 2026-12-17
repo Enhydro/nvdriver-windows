@@ -46,6 +46,7 @@ use nv_win_core::rmapi::{dispatch_escape_with_gsp, RmServer};
 mod ampere;
 mod ampere_s2_dispatch;
 mod ampere_s2_steps;
+mod ampere_s2_teardown;
 pub use ampere::AmpereBootError;
 
 /// Per-queue shared memory size (`256 KiB` = 1 header page + 63 ring pages of 4 KiB).
