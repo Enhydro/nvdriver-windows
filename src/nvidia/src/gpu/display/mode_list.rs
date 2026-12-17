@@ -18,6 +18,8 @@ pub enum ModeSource {
     Established,
     Standard,
     CtaVic,
+    /// Explicitly supplied custom timing validated by `custom_timing_model`.
+    Custom,
 }
 
 /// One display mode.
