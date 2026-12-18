@@ -57,7 +57,7 @@ use nv_win_core::gpu::display::present_model::{
 use nv_win_core::gpu::display::proof_readiness::{ClearReason, ProofReadiness};
 use nv_win_core::gpu::display::scanout_backing::ScanoutBacking;
 use nv_win_core::gpu::display::vblank_notify_model::{
-    qpc_counts_to_ns, ProofSnapshot, VblankNotifyChain, VblankSource,
+    qpc_counts_to_ns, PresentCountEpoch, ProofSnapshot, VblankNotifyChain, VblankSource,
 };
 use nv_win_core::gpu::irq_demux_model::{
     ack_head_timing, classify_head_timing, head_state_is_awake, pdisp_enable_offset,
@@ -139,8 +139,8 @@ pub(crate) struct FlipRefusalScratch(pub FlipChainBatch);
 /// Concurrency domains:
 /// - `ring`, `proof`, `panel_replay`, `dma_pending` and every counter:
 ///   atomic, readable and writable at DIRQL without `state_lock`;
-/// - `chain`, `flip_chain`, `tracked_address`, notifier fields: plain,
-///   touched only under the caller's `state_lock` (PASSIVE..DISPATCH).
+/// - `chain`, `flip_chain`, `tracked_address`, `ack_count_epoch`, notifier
+///   fields: plain, touched only under the caller's `state_lock` (PASSIVE..DISPATCH).
 pub struct VblankChainState {
     /// ISR -> DPC handoff (SPSC) with the storm counter.
     ring: HandoffRing,
@@ -216,6 +216,14 @@ pub struct VblankChainState {
     /// here only; kernel predicates delegate. Cleared wholesale
     /// via `clear_readiness` on stop/TDR/restart/unbind.
     readiness: ProofReadiness,
+    /// CP-3 ack PRESENT_COUNT epoch (OQ-W1 two-baseline rule, G5-7
+    /// Ruling 1) for the core-channel record. Plain field in the
+    /// `state_lock` domain (same as `chain`/`flip_chain`/`readiness`);
+    /// never touched by the ISR. It must SURVIVE publishes: reset only
+    /// on binding change, head arm, or stop/TDR/restart clearing --
+    /// never by the per-flip software re-arm (`program_and_ack_head`),
+    /// which would re-open the replay hole this epoch closes.
+    ack_count_epoch: PresentCountEpoch,
     /// Executor-resolved BAR1 PA of the core UPDATE notifier record
     /// (binding identity for epoch checks; 0 = unbound — the
     /// sampler reads only the pre-mapped VA, never this PA). Written only by
@@ -366,6 +374,10 @@ impl VblankChainState {
             core::ptr::write(
                 core::ptr::addr_of_mut!((*dst).readiness),
                 ProofReadiness::new(),
+            );
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).ack_count_epoch),
+                PresentCountEpoch::new(),
             );
             core::ptr::write(core::ptr::addr_of_mut!((*dst).notifier_record_pa), 0);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).notifier_mapped_va), 0);
@@ -1299,7 +1311,10 @@ pub fn program_and_ack_head(
         // path is the single owner and calls it BEFORE the C4 seat push so
         // the order is re-arm -> push -> sampler -> ack. Unreachable today:
         // the caller gate-6 consult denies and the C4 seat never returns
-        // SEAT_OK until FLIP-5.
+        // SEAT_OK until FLIP-5. The persistent ack-count epoch is
+        // deliberately NOT reset here: it must survive publishes so a
+        // replayed FINISHED record is shed (P1 remains probe-required;
+        // restart-at-0 holds fail-closed).
         state.chain.note_notifier_rearmed();
         let verdict = call_program_seat(gate, state, cur.0, cur.1, cur.2, cur.3, cur.4, cur.5);
         if verdict == crate::flip_program::SEAT_OK {
@@ -1771,6 +1786,14 @@ pub(crate) fn note_program_flip_ready(state: &mut VblankChainState, ready: bool)
     state.readiness.note_program_flip_ready(ready);
 }
 
+/// Mutable borrow of the CP-3 ack PRESENT_COUNT epoch. Sole consumer:
+/// the C4 publish path passing it to `publish_interlocked_pair`.
+///
+/// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`.
+pub(crate) fn ack_count_epoch(state: &mut VblankChainState) -> &mut PresentCountEpoch {
+    &mut state.ack_count_epoch
+}
+
 /// Clear both executor-readiness flags (audit F-b durable invariant):
 /// Stop/TDR/restart must never leave a stale ready behind — after a
 /// reset the C3/C4 seats must re-run before the submit predicate can
@@ -1781,6 +1804,7 @@ fn clear_readiness(state: &mut VblankChainState, reason: ClearReason, unbind_cha
         state.chain.note_notifier_unbound();
     }
     state.readiness.clear(reason);
+    state.ack_count_epoch.note_rearmed();
     state.notifier_record_pa = 0;
     // FLIP-4b: defer the unmap, never drop the VA. The published VA is
     // cleared here (sampler fails closed from this instant); the page
@@ -1892,7 +1916,10 @@ pub fn mode_change_failure_count(state: &VblankChainState) -> u64 {
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok, 1 bad head.
 pub fn arm_head(state: &mut VblankChainState, head: u8) -> u64 {
     let code = match state.chain.arm_head(head) {
-        Ok(()) => 0,
+        Ok(()) => {
+            state.ack_count_epoch.note_rearmed();
+            0
+        }
         Err(_) => 1,
     };
     publish(state);
@@ -1963,6 +1990,7 @@ pub(crate) fn note_notifier_binding(state: &mut VblankChainState, record_pa: u64
             .readiness
             .note_bound(NotifierClass::C67dCore, generation);
     }
+    state.ack_count_epoch.note_rearmed();
     publish(state);
 }
 

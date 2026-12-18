@@ -15,6 +15,9 @@
 //! exhaustion holds for quiescence and never spins. The concrete mapped
 //! ring/control-page/notifier implementation is not wired on this tree
 //! (BLOCKED-ON-CHANNEL-STATE — no S2/channel ring state exists to own).
+//! The caller owns the persistent `PresentCountEpoch` for the core ack
+//! record; this module only borrows it for one publication and never
+//! mints or resets an epoch internally.
 //! Evidence tags: `[A]` source/design + `[V]` core receipt tests; no VM/HW.
 
 use crate::g5b_executor::Gate6Consult;
@@ -23,6 +26,7 @@ use nv_win_core::gpu::display::evo_publish_ack::{
     AppendReceipt, EvoPublishAck, PublishOutcome, PublishReceipt, PutOrder, PutReceipt,
     DEFAULT_GET_READ_CEILING_PER_CHANNEL,
 };
+use nv_win_core::gpu::display::vblank_notify_model::PresentCountEpoch;
 use nv_win_core::hw_gate::{Gate6Stage, GateDecision};
 
 /// Bounded post-PUT GET reads per channel. Test-contract policy ceiling (8),
@@ -79,6 +83,7 @@ pub fn publish_interlocked_pair(
     io: &mut dyn G5bPublishIo,
     core_dwords: &[u32],
     window_dwords: &[u32],
+    epoch: &mut PresentCountEpoch,
 ) -> G5bPublishVerdict {
     let decision = gate.consult_gate6(Gate6Stage::FlipChain);
     if decision != GateDecision::Allow {
@@ -168,7 +173,7 @@ pub fn publish_interlocked_pair(
     }
     let core_record = io.read_core_notifier();
     let window_record = io.read_window_notifier();
-    match seq.observe_finished_records(&core_record, &window_record) {
+    match seq.observe_finished_records(&core_record, &window_record, epoch) {
         Ok(PublishOutcome::InProgress) => G5bPublishVerdict::PublishedFinished,
         _ => G5bPublishVerdict::Held,
     }

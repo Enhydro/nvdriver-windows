@@ -154,6 +154,12 @@ class Flip5C4PushTests(unittest.TestCase):
         )
         self.assertIn("seq.observe_finished_records(", body)
         self.assertIn(
+            "seq.observe_finished_records(&core_record, &window_record, epoch)",
+            body,
+        )
+        self.assertNotIn("PresentCountEpoch::new", body)
+        self.assertNotIn("epoch.note_rearmed", body)
+        self.assertIn(
             "Ok(PublishOutcome::InProgress) => G5bPublishVerdict::PublishedFinished",
             body,
         )

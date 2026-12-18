@@ -11,7 +11,7 @@ use super::super::evo_notifier::NotifierClass;
 use super::super::present_model::{FlipRequest, InterruptKind, PresentFormat};
 use super::{
     encode_notify_plan, qpc_counts_to_ns, target_for_source, ChainError, NotifyOp,
-    VblankNotifyChain, VblankSource, STORM_LIMIT, VIDPN_TARGET_ID_SOURCE0,
+    PresentCountEpoch, VblankNotifyChain, VblankSource, STORM_LIMIT, VIDPN_TARGET_ID_SOURCE0,
 };
 
 const TARGET: u32 = 0x100;
@@ -918,6 +918,40 @@ fn proof_count_fresh_rejects_replay_and_older_accepts_retry_and_wrap() {
     assert!(super::proof_count_fresh(0, Some(255), Some(255)));
     // A >127 shed gap does not false-stale the next genuine record.
     assert!(super::proof_count_fresh(141, Some(7), Some(140)));
+}
+
+#[test]
+fn present_count_epoch_admits_first_rejects_replay_and_allows_observed_retry_r2() {
+    let mut epoch = PresentCountEpoch::new();
+    assert_eq!(epoch, PresentCountEpoch::default());
+    assert!(epoch.admit(7));
+    assert!(epoch.admit(7));
+    epoch.note_accepted(7);
+    assert!(!epoch.admit(7));
+    assert!(epoch.admit(8));
+    assert!(epoch.admit(8));
+}
+
+#[test]
+fn present_count_epoch_serial_distance_128_is_stale_and_wrap_is_forward() {
+    let mut epoch = PresentCountEpoch::new();
+    assert!(epoch.admit(140));
+    assert!(!epoch.admit(12));
+    assert!(epoch.admit(11));
+
+    let mut wrap = PresentCountEpoch::new();
+    wrap.note_accepted(255);
+    assert!(wrap.admit(0));
+}
+
+#[test]
+fn present_count_epoch_rearm_restarts_the_epoch_r1() {
+    let mut epoch = PresentCountEpoch::new();
+    assert!(epoch.admit(9));
+    epoch.note_accepted(9);
+    assert!(!epoch.admit(9));
+    epoch.note_rearmed();
+    assert!(epoch.admit(9));
 }
 
 #[test]

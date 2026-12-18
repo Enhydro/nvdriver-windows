@@ -150,7 +150,13 @@ fn program_allow_path<G: Gate6Consult>(
     let Some(publisher) = publisher else {
         return SEAT_NOT_WIRED;
     };
-    let verdict = publish_interlocked_pair(gate, publisher, &stream.core, &stream.window);
+    let verdict = publish_interlocked_pair(
+        gate,
+        publisher,
+        &stream.core,
+        &stream.window,
+        crate::vblank_chain::ack_count_epoch(state),
+    );
     if verdict == G5bPublishVerdict::PublishedFinished {
         crate::vblank_chain::note_program_flip_ready(state, true);
     }

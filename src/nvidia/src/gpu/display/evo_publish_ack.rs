@@ -9,6 +9,7 @@
 
 use super::evo_notifier::{decode_notifier, NotifierClass, NotifierStatus, NOTIFIER_DWORDS};
 use super::flip_chain_model::{FlipChain, FlipChainError};
+use super::vblank_notify_model::PresentCountEpoch;
 
 pub const DEFAULT_GET_READ_CEILING_PER_CHANNEL: u16 = 8;
 pub const MAX_PUBLISH_TRACE: usize = 10;
@@ -316,26 +317,48 @@ impl EvoPublishAck {
         Ok(PublishOutcome::InProgress)
     }
 
-    /// Require both coherent records to decode as FINISHED. A malformed
-    /// or pending snapshot is held; GET reaching PUT alone is insufficient.
+    /// Require both coherent records to decode as FINISHED **and** the
+    /// core record's `PRESENT_COUNT` to be fresh in `epoch` (OQ-W1 /
+    /// G5-7 Ruling 1). A malformed or pending snapshot is held; a
+    /// replayed or serial-older count is held too (deny-default: it is
+    /// never acked). GET reaching PUT alone is insufficient.
+    ///
+    /// `epoch` is the caller's persistent baseline for the core-channel
+    /// record (the record the OQ-W1 proof uses). It must outlive this
+    /// one-shot sequencer and be reset with
+    /// `PresentCountEpoch::note_rearmed` wherever the S1b owner calls
+    /// `VblankNotifyChain::note_notifier_rearmed` (R1). The window
+    /// record is checked for FINISHED only: no open source proves the
+    /// two channels share a `PRESENT_COUNT` sequence, so a second epoch
+    /// is deliberately not assumed here.
     pub fn observe_finished_records(
         &mut self,
         core_words: &[u32; NOTIFIER_DWORDS],
         window_words: &[u32; NOTIFIER_DWORDS],
+        epoch: &mut PresentCountEpoch,
     ) -> Result<PublishOutcome, PublishAckError> {
         if self.phase != Phase::Sampled {
             return Err(PublishAckError::WrongPhase);
         }
         let core = decode_notifier(NotifierClass::C67dCore, core_words);
         let window = decode_notifier(NotifierClass::C67eWindow, window_words);
-        if !matches!(core, Ok(record) if record.status == NotifierStatus::Finished)
-            || !matches!(window, Ok(record) if record.status == NotifierStatus::Finished)
-        {
+        let (Ok(core), Ok(window)) = (core, window) else {
+            self.phase = Phase::HoldForQuiescence;
+            return Ok(PublishOutcome::HoldForQuiescence);
+        };
+        if core.status != NotifierStatus::Finished || window.status != NotifierStatus::Finished {
+            self.phase = Phase::HoldForQuiescence;
+            return Ok(PublishOutcome::HoldForQuiescence);
+        }
+        // The notifier keeps FINISHED until re-armed, so a replayed
+        // record must not accept a later program. Stale holds.
+        if !epoch.admit(core.present_count) {
             self.phase = Phase::HoldForQuiescence;
             return Ok(PublishOutcome::HoldForQuiescence);
         }
         self.trace.push(PublishEvent::CoreFinished)?;
         self.trace.push(PublishEvent::WindowFinished)?;
+        epoch.note_accepted(core.present_count);
         self.phase = Phase::Finished;
         Ok(PublishOutcome::InProgress)
     }

@@ -1,0 +1,12 @@
+diff --git a/kernel-wddm/src/g5b_publish.rs b/kernel-wddm/src/g5b_publish.rs
+--- a/kernel-wddm/src/g5b_publish.rs
++++ b/kernel-wddm/src/g5b_publish.rs
+@@ -173,7 +173,7 @@
+     }
+     let core_record = io.read_core_notifier();
+     let window_record = io.read_window_notifier();
+-    match seq.observe_finished_records(&core_record, &window_record, epoch) {
++    match seq.observe_finished_records(&core_record, &window_record, &mut PresentCountEpoch::new()) {
+         Ok(PublishOutcome::InProgress) => G5bPublishVerdict::PublishedFinished,
+         _ => G5bPublishVerdict::Held,
+     }

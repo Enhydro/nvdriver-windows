@@ -3,12 +3,17 @@
 use super::super::flip_chain_model::{FlipChain, FlipSubmit, FlipTiming, ProgramState, SyncMode};
 use super::super::present_model::PresentFormat;
 use super::super::scanout_backing::ScanoutBacking;
+use super::super::vblank_notify_model::PresentCountEpoch;
 use super::*;
 
 const ADDRESS: u64 = 0x1_0000_0000;
 const PITCH: u32 = 7680;
 const FINISHED: [u32; NOTIFIER_DWORDS] = [0x8000_0001, 0, 1, 1];
 const NOT_FINISHED: [u32; NOTIFIER_DWORDS] = [0, 0, 0, 0];
+
+fn finished_with_count(count: u8) -> [u32; NOTIFIER_DWORDS] {
+    [0x8000_0000 | u32::from(count), 0, 1, 1]
+}
 
 fn staged_chain() -> (FlipChain, u64) {
     let timing = FlipTiming {
@@ -86,8 +91,9 @@ fn constructor_and_phase_ordering_fail_closed() {
         seq.sample_gets(0, 0, true, true),
         Err(PublishAckError::WrongPhase)
     );
+    let mut epoch = PresentCountEpoch::new();
     assert_eq!(
-        seq.observe_finished_records(&FINISHED, &FINISHED),
+        seq.observe_finished_records(&FINISHED, &FINISHED, &mut epoch),
         Err(PublishAckError::WrongPhase)
     );
     assert_eq!(seq.outcome(), None);
@@ -246,8 +252,9 @@ fn sample_gets_ceiling_exhaustion_and_uncertain_catch_up_are_final() {
 #[test]
 fn observe_finished_holds_when_window_unfinished() {
     let mut pending = sampled_ack();
+    let mut epoch = PresentCountEpoch::new();
     assert_eq!(
-        pending.observe_finished_records(&FINISHED, &NOT_FINISHED),
+        pending.observe_finished_records(&FINISHED, &NOT_FINISHED, &mut epoch),
         Ok(PublishOutcome::HoldForQuiescence)
     );
     assert_eq!(pending.outcome(), Some(PublishOutcome::HoldForQuiescence));
@@ -257,8 +264,9 @@ fn observe_finished_holds_when_window_unfinished() {
 fn observe_finished_holds_on_garbage_core_record() {
     let mut malformed = sampled_ack();
     let garbage = [0xffff_ffffu32; NOTIFIER_DWORDS];
+    let mut epoch = PresentCountEpoch::new();
     assert_eq!(
-        malformed.observe_finished_records(&garbage, &FINISHED),
+        malformed.observe_finished_records(&garbage, &FINISHED, &mut epoch),
         Ok(PublishOutcome::HoldForQuiescence)
     );
 }
@@ -267,8 +275,9 @@ fn observe_finished_holds_on_garbage_core_record() {
 fn observe_finished_accepts_when_both_records_finished() {
     let (mut chain, token) = staged_chain();
     let mut accepted = sampled_ack();
+    let mut epoch = PresentCountEpoch::new();
     assert_eq!(
-        accepted.observe_finished_records(&FINISHED, &FINISHED),
+        accepted.observe_finished_records(&FINISHED, &FINISHED, &mut epoch),
         Ok(PublishOutcome::InProgress)
     );
     assert_eq!(
@@ -282,4 +291,73 @@ fn observe_finished_accepts_when_both_records_finished() {
         Err(PublishAckError::WrongPhase)
     );
     assert_eq!(accepted.trace().len, MAX_PUBLISH_TRACE);
+}
+
+#[test]
+fn observe_finished_replay_of_consumed_count_holds_and_never_acks() {
+    let (mut chain, token) = staged_chain();
+    let mut epoch = PresentCountEpoch::new();
+    let mut first = sampled_ack();
+    assert_eq!(
+        first.observe_finished_records(&FINISHED, &FINISHED, &mut epoch),
+        Ok(PublishOutcome::InProgress)
+    );
+    let mut replay = sampled_ack();
+    assert_eq!(
+        replay.observe_finished_records(&FINISHED, &FINISHED, &mut epoch),
+        Ok(PublishOutcome::HoldForQuiescence)
+    );
+    assert_eq!(replay.outcome(), Some(PublishOutcome::HoldForQuiescence));
+    assert_eq!(
+        replay.note_program_accepted(&mut chain, token),
+        Err(PublishAckError::WrongPhase)
+    );
+    assert_eq!(chain.program_state(token), Some(ProgramState::Unprogrammed));
+}
+
+#[test]
+fn observe_finished_forward_count_and_wrap_are_accepted() {
+    let mut epoch = PresentCountEpoch::new();
+    let mut first = sampled_ack();
+    assert_eq!(
+        first.observe_finished_records(&finished_with_count(255), &FINISHED, &mut epoch),
+        Ok(PublishOutcome::InProgress)
+    );
+    let mut second = sampled_ack();
+    assert_eq!(
+        second.observe_finished_records(&finished_with_count(0), &FINISHED, &mut epoch),
+        Ok(PublishOutcome::InProgress)
+    );
+}
+
+#[test]
+fn observe_finished_serial_older_count_holds() {
+    let mut epoch = PresentCountEpoch::new();
+    let mut first = sampled_ack();
+    assert_eq!(
+        first.observe_finished_records(&finished_with_count(255), &FINISHED, &mut epoch),
+        Ok(PublishOutcome::InProgress)
+    );
+    let mut older = sampled_ack();
+    assert_eq!(
+        older.observe_finished_records(&finished_with_count(127), &FINISHED, &mut epoch),
+        Ok(PublishOutcome::HoldForQuiescence)
+    );
+    assert_eq!(older.outcome(), Some(PublishOutcome::HoldForQuiescence));
+}
+
+#[test]
+fn observe_finished_rearm_starts_a_new_epoch() {
+    let mut epoch = PresentCountEpoch::new();
+    let mut first = sampled_ack();
+    assert_eq!(
+        first.observe_finished_records(&FINISHED, &FINISHED, &mut epoch),
+        Ok(PublishOutcome::InProgress)
+    );
+    epoch.note_rearmed();
+    let mut second = sampled_ack();
+    assert_eq!(
+        second.observe_finished_records(&FINISHED, &FINISHED, &mut epoch),
+        Ok(PublishOutcome::InProgress)
+    );
 }

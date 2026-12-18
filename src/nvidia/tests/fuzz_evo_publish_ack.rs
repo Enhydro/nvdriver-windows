@@ -14,6 +14,7 @@ use nv_win_core::gpu::display::flip_chain_model::{
 };
 use nv_win_core::gpu::display::present_model::PresentFormat;
 use nv_win_core::gpu::display::scanout_backing::ScanoutBacking;
+use nv_win_core::gpu::display::vblank_notify_model::PresentCountEpoch;
 
 const ADDRESS: u64 = 0x1_0000_0000;
 const PITCH: u32 = 7680;
@@ -78,6 +79,7 @@ fn ack_robustness_exactly_once_under_random_ops() {
         let mut rng = Lcg(seed ^ 0x9E37_79B9_7F4A_7C15);
         let (mut chain, token) = staged_chain();
         let mut seq = EvoPublishAck::new(DEFAULT_GET_READ_CEILING_PER_CHANNEL).unwrap();
+        let mut epoch = PresentCountEpoch::new();
         // Mirror of the sequencer phase, advanced only on Ok outcomes.
         let mut acked = false;
         for _step in 0..48 {
@@ -98,7 +100,7 @@ fn ack_robustness_exactly_once_under_random_ops() {
                 }
                 3 => {
                     let words = if rng.below(2) == 1 { FINISHED } else { GARBAGE };
-                    let _ = seq.observe_finished_records(&words, &words);
+                    let _ = seq.observe_finished_records(&words, &words, &mut epoch);
                 }
                 _ => {
                     let res = seq.note_program_accepted(&mut chain, token);
@@ -137,6 +139,7 @@ fn ack_robustness_exactly_once_under_random_ops() {
 fn happy_path_still_acks() {
     let (mut chain, token) = staged_chain();
     let mut seq = EvoPublishAck::new(DEFAULT_GET_READ_CEILING_PER_CHANNEL).unwrap();
+    let mut epoch = PresentCountEpoch::new();
     seq.note_rearmed().unwrap();
     assert_eq!(
         seq.publish_pair(&[1, 2], &[3, 4]),
@@ -147,7 +150,7 @@ fn happy_path_still_acks() {
         Ok(PublishOutcome::InProgress)
     );
     assert_eq!(
-        seq.observe_finished_records(&FINISHED, &FINISHED),
+        seq.observe_finished_records(&FINISHED, &FINISHED, &mut epoch),
         Ok(PublishOutcome::InProgress)
     );
     assert_eq!(
@@ -155,4 +158,49 @@ fn happy_path_still_acks() {
         Ok(PublishOutcome::Accepted)
     );
     assert_eq!(chain.program_state(token), Some(ProgramState::Accepted));
+}
+
+#[test]
+fn epoch_replay_never_acks_twice() {
+    for seed in [1u64, 7, 0x5eed, 0xabcd_1234, 99_991] {
+        let mut rng = Lcg(seed ^ 0x9E37_79B9_7F4A_7C15);
+        let mut epoch = PresentCountEpoch::new();
+        let mut count = rng.below(256) as u8;
+        for _ in 0..64 {
+            let mut words = FINISHED;
+            words[0] = 0x8000_0000 | u32::from(count);
+            let (mut chain, token) = staged_chain();
+            let mut seq = EvoPublishAck::new(DEFAULT_GET_READ_CEILING_PER_CHANNEL).unwrap();
+            seq.note_rearmed().unwrap();
+            seq.publish_pair(&[1, 2], &[3, 4]).unwrap();
+            seq.sample_gets(1, 1, true, true).unwrap();
+            assert_eq!(
+                seq.observe_finished_records(&words, &words, &mut epoch),
+                Ok(PublishOutcome::InProgress),
+                "seed {seed}: fresh count {count}"
+            );
+            assert_eq!(
+                seq.note_program_accepted(&mut chain, token),
+                Ok(PublishOutcome::Accepted)
+            );
+
+            let (mut replay_chain, replay_token) = staged_chain();
+            let mut replay = EvoPublishAck::new(DEFAULT_GET_READ_CEILING_PER_CHANNEL).unwrap();
+            replay.note_rearmed().unwrap();
+            replay.publish_pair(&[1, 2], &[3, 4]).unwrap();
+            replay.sample_gets(1, 1, true, true).unwrap();
+            assert_eq!(
+                replay.observe_finished_records(&words, &words, &mut epoch),
+                Ok(PublishOutcome::HoldForQuiescence),
+                "seed {seed}: replay of count {count} must hold"
+            );
+            assert_eq!(
+                replay.note_program_accepted(&mut replay_chain, replay_token),
+                Err(PublishAckError::WrongPhase)
+            );
+            // Stay well inside the 128-count forward window while varying
+            // the seed's admitted sequence, so no earlier count re-admits.
+            count = count.wrapping_add(1 + rng.below(2) as u8);
+        }
+    }
 }

@@ -1,0 +1,4 @@
+# B1 pin: program_and_ack_head must not reset the persistent ack epoch on per-flip re-arm.
+# Owning suite: python3 tests/parity/test_flip_program_seat.py
+suite=python3 tests/parity/test_flip_program_seat.py
+expect=KILLED

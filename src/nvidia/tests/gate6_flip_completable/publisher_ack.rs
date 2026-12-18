@@ -6,6 +6,7 @@ use nv_win_core::gpu::display::evo_publish_ack::{
     EvoPublishAck, PublishAckError, PublishOutcome, DEFAULT_GET_READ_CEILING_PER_CHANNEL,
 };
 use nv_win_core::gpu::display::flip_chain_model::ProgramState;
+use nv_win_core::gpu::display::vblank_notify_model::PresentCountEpoch;
 
 #[test]
 fn publisher_ack_is_refused_before_push_get_and_finished_records() {
@@ -39,7 +40,9 @@ fn publisher_ack_is_refused_before_push_get_and_finished_records() {
             Some(ProgramState::Unprogrammed)
         );
         let words = h.fresh_words();
-        seq.observe_finished_records(&words, &words).unwrap();
+        let mut epoch = PresentCountEpoch::new();
+        seq.observe_finished_records(&words, &words, &mut epoch)
+            .unwrap();
         assert_eq!(
             seq.note_program_accepted(&mut h.chain, t1.token),
             Ok(PublishOutcome::Accepted)

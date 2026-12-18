@@ -1,0 +1,12 @@
+diff --git a/kernel-wddm/src/flip_program.rs b/kernel-wddm/src/flip_program.rs
+--- a/kernel-wddm/src/flip_program.rs
++++ b/kernel-wddm/src/flip_program.rs
+@@ -155,7 +155,7 @@
+         publisher,
+         &stream.core,
+         &stream.window,
+-        crate::vblank_chain::ack_count_epoch(state),
++        &mut nv_win_core::gpu::display::vblank_notify_model::PresentCountEpoch::new(),
+     );
+     if verdict == G5bPublishVerdict::PublishedFinished {
+         crate::vblank_chain::note_program_flip_ready(state, true);

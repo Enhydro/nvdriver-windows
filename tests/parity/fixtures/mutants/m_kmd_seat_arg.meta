@@ -1,0 +1,4 @@
+# B1 pin: the C4 seat must pass the VblankChainState ack epoch to publish_interlocked_pair.
+# Owning suite: python3 tests/parity/test_flip_program_seat.py
+suite=python3 tests/parity/test_flip_program_seat.py
+expect=KILLED

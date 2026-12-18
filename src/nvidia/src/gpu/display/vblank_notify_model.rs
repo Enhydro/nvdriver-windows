@@ -184,6 +184,66 @@ pub(crate) fn proof_count_fresh(count: u8, accepted: Option<u8>, observed: Optio
     }
 }
 
+/// Persistent `PRESENT_COUNT` serial baselines for one notifier
+/// consumer (the OQ-W1 two-baseline rule, G5-7 Ruling 1).
+///
+/// `VblankNotifyChain` keeps its own baselines for the vblank proof.
+/// This is the same rule for a second consumer (the CP-3 ack): sharing
+/// one pair would let one consumer's acceptance hide a replay from the
+/// other, so each consumer owns its epoch.
+///
+/// `accepted` is the count of the last record this consumer acted on;
+/// an equal count is a replay. `observed` is the newest count seen,
+/// including records not acted on: a retry of it stays fresh (R2), a
+/// serial distance >= 128 is stale, and 255 -> 0 is forward.
+///
+/// `None`/`None` accepts the first record of an epoch: the ack phase
+/// machine already proves a program is in flight, so this is the
+/// first-record case, not a fail-open idle claim. `note_rearmed` is
+/// the only reset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PresentCountEpoch {
+    accepted: Option<u8>,
+    observed: Option<u8>,
+}
+
+impl PresentCountEpoch {
+    pub const fn new() -> Self {
+        Self {
+            accepted: None,
+            observed: None,
+        }
+    }
+
+    /// Admit one decoded `PRESENT_COUNT`. `true` advances `observed`;
+    /// `false` (a replay of `accepted`, or serial distance >= 128 from
+    /// `observed`) leaves the epoch unchanged so the newest observed
+    /// record stays retryable (R2).
+    #[must_use]
+    pub fn admit(&mut self, count: u8) -> bool {
+        if !proof_count_fresh(count, self.accepted, self.observed) {
+            return false;
+        }
+        self.observed = Some(count);
+        true
+    }
+
+    /// The admitted record was consumed (acked): an equal later record
+    /// is a replay.
+    pub fn note_accepted(&mut self, count: u8) {
+        self.accepted = Some(count);
+        self.observed = Some(count);
+    }
+
+    /// New proof epoch (R1): the S1b re-arm may restart the hardware
+    /// count at 0, so both baselines restart. Call exactly where the
+    /// chain's `note_notifier_rearmed` is called.
+    pub fn note_rearmed(&mut self) {
+        self.accepted = None;
+        self.observed = None;
+    }
+}
+
 /// QPC counts -> monotonic ns from a fixed base (M3). Pure and total:
 /// a zero frequency, a count before the base (a backwards sample), or a
 /// base-equal count (which yields the unset value 0) is never wrapped into

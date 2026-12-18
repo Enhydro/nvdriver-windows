@@ -1,0 +1,11 @@
+diff --git a/kernel-wddm/src/vblank_chain.rs b/kernel-wddm/src/vblank_chain.rs
+--- a/kernel-wddm/src/vblank_chain.rs
++++ b/kernel-wddm/src/vblank_chain.rs
+@@ -1316,6 +1316,7 @@
+         // replayed FINISHED record is shed (P1 remains probe-required;
+         // restart-at-0 holds fail-closed).
+         state.chain.note_notifier_rearmed();
++        state.ack_count_epoch.note_rearmed();
+         let verdict = call_program_seat(gate, state, cur.0, cur.1, cur.2, cur.3, cur.4, cur.5);
+         if verdict == crate::flip_program::SEAT_OK {
+             sample_notifier_snapshot(state);

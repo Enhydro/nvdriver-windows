@@ -1,0 +1,4 @@
+# B1 pin: publish_interlocked_pair must use the caller-owned persistent epoch, never a fresh one.
+# Owning suite: python3 tests/parity/test_flip5_c4_push.py
+suite=python3 tests/parity/test_flip5_c4_push.py
+expect=KILLED

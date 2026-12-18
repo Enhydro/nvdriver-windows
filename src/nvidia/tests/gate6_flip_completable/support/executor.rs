@@ -9,6 +9,7 @@ use nv_win_core::gpu::display::evo_publish_ack::{
     PublishTrace, PutOrder, PutReceipt, DEFAULT_GET_READ_CEILING_PER_CHANNEL,
 };
 use nv_win_core::gpu::display::flip_chain_model::{FlipChain, FlipChainBatch};
+use nv_win_core::gpu::display::vblank_notify_model::PresentCountEpoch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProgramMode {
@@ -174,8 +175,9 @@ impl FakeExecutor {
             seq.sample_gets(core_reads, window_reads, core_caught, window_caught),
             Ok(PublishOutcome::InProgress)
         );
+        let mut epoch = PresentCountEpoch::new();
         assert_eq!(
-            seq.observe_finished_records(words, words),
+            seq.observe_finished_records(words, words, &mut epoch),
             Ok(PublishOutcome::InProgress)
         );
         assert_eq!(

@@ -213,15 +213,52 @@ to the same rule and stay green.
 
 | File | Change |
 |---|---|
-| `src/nvidia/src/gpu/display/vblank_notify_model.rs` | `ChainError::StaleNotifier`, `proof_count_fresh` (two baselines), `last_flip_proof_count`/`last_observed_proof_count`, `set_flip_retire_pending`, `note_notifier_rearmed` (R1), scoped gate in `hardware_vblank_inner`, `ProofSnapshot` fields + docs |
+| `src/nvidia/src/gpu/display/vblank_notify_model.rs` | `ChainError::StaleNotifier`, `proof_count_fresh` (two baselines), `last_flip_proof_count`/`last_observed_proof_count`, `set_flip_retire_pending`, `note_notifier_rearmed` (R1), scoped gate in `hardware_vblank_inner`, `ProofSnapshot` fields + docs; `PresentCountEpoch` (`new`/`admit`/`note_accepted`/`note_rearmed`, `proof_count_fresh` stays `pub(crate)`) |
+| `src/nvidia/src/gpu/display/evo_publish_ack.rs` | `observe_finished_records` requires caller-owned `&mut PresentCountEpoch`; core `PRESENT_COUNT` admit/note_accepted, stale/malformed/pending hold; window `Finished`-only |
+| `kernel-wddm/src/vblank_chain.rs` | `VblankChainState::ack_count_epoch` owner field; initialized in `init_in_place`, reset on `clear_readiness`, successful `arm_head`, `note_notifier_binding`, not in `program_and_ack_head`; `ack_count_epoch(state)` accessor |
+| `kernel-wddm/src/g5b_publish.rs`, `kernel-wddm/src/flip_program.rs` | `publish_interlocked_pair` takes required `&mut PresentCountEpoch` and passes it to `observe_finished_records` (never mints/resets); seat passes `ack_count_epoch(state)`; `call_program_seat` stays `None, None` |
 | `src/nvidia/src/gpu/display/isr_handoff_model.rs` | `IsrShed::StaleNotifier`, `isr_admit` mirror, `ProofSeqlock` fields |
 | `src/nvidia/src/gpu/display/flip_completion_model.rs` | shared `proof_count_fresh`, flip-scoped `proof_is_fresh` with observed/accepted baselines, `note_notifier_rearmed`, tracker reset on `arm_head` |
-| `src/nvidia/src/gpu/display/vblank_notify_model/tests.rs` | rule/wrap, shed-retry (R2), storm-retry, re-arm (R1), kernel-override, steady-state tests |
+| `src/nvidia/src/gpu/display/vblank_notify_model/tests.rs` | rule/wrap, shed-retry (R2), storm-retry, re-arm (R1), kernel-override, steady-state, `PresentCountEpoch` admit/replay/distance/wrap/re-arm tests |
+| `src/nvidia/src/gpu/display/evo_publish_ack/tests.rs` | replay hold/never-ack, forward wrap, serial-older hold, re-arm new-epoch tests |
 | `src/nvidia/src/gpu/display/flip_completion_model/tests.rs` | shed-retry, model re-arm, two-queued-flip interleave with a shed, >127 observed gap |
 | `src/nvidia/src/gpu/display/isr_handoff_model/tests.rs` | snapshot literals + `StaleNotifier` admission case |
 | `src/nvidia/tests/flip_adversarial.rs` | un-ignored chain-level counterexample + guard |
 | `src/nvidia/tests/fuzz_flip_completion.rs`, `fuzz_isr_handoff.rs`, `flip_fold_seqlock.rs` | two-baseline shadow, advancing/replayed records, snapshot fields |
 | `src/nvidia/tests/fuzz_flip_mutation_pins.rs` | explicit idle claim for the latch coherence producer |
+| `src/nvidia/tests/fuzz_evo_publish_ack.rs` | shared-epoch replay test `epoch_replay_never_acks_twice` |
+| `tests/parity/test_flip5_c4_push.py`, `tests/parity/test_flip_program_seat.py` | epoch passthrough/no-mint/no-rearm/seat-arg/reset-site pins + `m_kmd_*` mutants |
+
+### 4.6 Ack-path consumption (`PRESENT_COUNT` epoch)
+
+The CP-3 ack path applies the same two-baseline rule to the core-channel
+record: `evo_publish_ack::observe_finished_records` requires a caller-owned
+`&mut PresentCountEpoch` (defined beside `proof_count_fresh` in
+`vblank_notify_model.rs`: `new`, `admit`, `note_accepted`, `note_rearmed`)
+and holds on a replayed (`accepted`-equal) or serial-older (distance >= 128)
+core `PRESENT_COUNT` after both records decode `Finished`. The window record
+stays `Finished`-only: no open source proves the two channels share a count
+sequence, so no second epoch or pair-equality check is assumed. A stale
+acknowledgement produces `HoldForQuiescence` (`Held` in the kernel), never
+`Accepted` or a CP-3 refusal, and adds no stale-ack counter or klog site.
+`proof_count_fresh` remains `pub(crate)`.
+
+Kernel owner: `VblankChainState::ack_count_epoch: PresentCountEpoch` in
+`kernel-wddm/src/vblank_chain.rs`. It is initialized in `init_in_place`
+immediately after the `readiness` write, reset by `clear_readiness`,
+successful `arm_head`, and `note_notifier_binding` (double reset on
+stop/unbind is allowed), and deliberately NOT reset by
+`program_and_ack_head`. `g5b_publish::publish_interlocked_pair` takes a
+required `&mut PresentCountEpoch` and passes the caller epoch to
+`observe_finished_records`; it never mints a fresh epoch or calls
+`epoch.note_rearmed`. `flip_program::program_allow_path` passes
+`ack_count_epoch(state)`.
+
+P1 stays OPEN and probe-required: if hardware restarts `PRESENT_COUNT` at
+0 across a re-arm, a genuine record holds (fail-closed); clearing only the
+observed baseline is deliberately not done. `call_program_seat` remains
+`None, None`, with no S2 caller and no opt-in; the publisher stays
+unreachable and B1 remains open.
 
 ## 5. Alternatives considered (and why not)
 

@@ -163,7 +163,15 @@ API with the publisher ordering required by the G5-5 contract. On the
 Allow path the order is re-arm, publisher-owned Core and Window ring
 append, Core PUT, Window PUT, bounded post-PUT GET sampling, FINISHED
 record evidence, then `note_program_accepted`. The Core and Window
-FINISHED records are decoded before the ack. The two PUTs are adjacent
+FINISHED records are decoded before the ack. `observe_finished_records`
+requires a caller-owned `PresentCountEpoch` for the core record; a replay
+or serial-older count holds the ack (deny-default), while the window
+record stays FINISHED-only. In `kernel-wddm`, the persistent owner is
+`VblankChainState::ack_count_epoch`, passed as `ack_count_epoch(state)`
+through `publish_interlocked_pair` (which never mints or resets an epoch);
+it is initialized/reset at lifecycle boundaries and deliberately not reset
+per flip in `program_and_ack_head` (P1 remains open, and the publisher
+stays unreachable while the seat is `None, None`). The two PUTs are adjacent
 in the bounded trace: no GET, wait, or other operation may be inserted
 between them. Ring append belongs to the publisher transaction; its
 caller supplies encoded dword slices and cannot separately append

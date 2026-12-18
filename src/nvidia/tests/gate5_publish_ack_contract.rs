@@ -13,7 +13,7 @@ use nv_win_core::gpu::display::flip_chain_model::{
 };
 use nv_win_core::gpu::display::present_model::PresentFormat;
 use nv_win_core::gpu::display::scanout_backing::ScanoutBacking;
-use nv_win_core::gpu::display::vblank_notify_model::VblankNotifyChain;
+use nv_win_core::gpu::display::vblank_notify_model::{PresentCountEpoch, VblankNotifyChain};
 
 const ADDRESS: u64 = 0x1_0000_0000;
 const PITCH: u32 = 7680;
@@ -87,8 +87,9 @@ fn publish_finish_and_ack(chain: &mut FlipChain, token: u64, seq: &mut EvoPublis
         Err(PublishAckError::WrongPhase),
         "GET catch-up alone cannot ack before both FINISHED records"
     );
+    let mut epoch = PresentCountEpoch::new();
     assert_eq!(
-        seq.observe_finished_records(&FINISHED, &FINISHED),
+        seq.observe_finished_records(&FINISHED, &FINISHED, &mut epoch),
         Ok(PublishOutcome::InProgress)
     );
     assert_eq!(
@@ -178,8 +179,9 @@ fn missing_or_malformed_finished_records_hold_without_ack() {
         seq.note_rearmed().unwrap();
         seq.publish_pair(&[1], &[2]).unwrap();
         seq.sample_gets(1, 1, true, true).unwrap();
+        let mut epoch = PresentCountEpoch::new();
         assert_eq!(
-            seq.observe_finished_records(&core, &window),
+            seq.observe_finished_records(&core, &window, &mut epoch),
             Ok(PublishOutcome::HoldForQuiescence)
         );
         assert_eq!(
@@ -197,8 +199,9 @@ fn finished_records_cannot_be_observed_before_get_sampling() {
     seq.note_rearmed().unwrap();
     seq.publish_pair(&[1], &[2]).unwrap();
 
+    let mut epoch = PresentCountEpoch::new();
     assert_eq!(
-        seq.observe_finished_records(&FINISHED, &FINISHED),
+        seq.observe_finished_records(&FINISHED, &FINISHED, &mut epoch),
         Err(PublishAckError::WrongPhase)
     );
     assert_eq!(chain.program_state(token), Some(ProgramState::Unprogrammed));

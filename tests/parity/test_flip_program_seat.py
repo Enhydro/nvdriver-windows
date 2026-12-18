@@ -97,6 +97,7 @@ class FlipProgramSeatTests(unittest.TestCase):
         self.assertLess(encode_at, publish_at)
         self.assertLess(publish_at, ready_at)
         self.assertLess(ready_at, map_at)
+        self.assertIn("ack_count_epoch(state)", allow)
         self.assertIn(
             "ifverdict==G5bPublishVerdict::PublishedFinished{"
             "crate::vblank_chain::note_program_flip_ready(state,true);}",
@@ -174,6 +175,20 @@ class FlipProgramSeatTests(unittest.TestCase):
         )
         self.assertIn("fn clear_readiness", self.vblank)
         self.assertIn("state.readiness.clear(reason)", self.vblank)
+        vblank = _normalized(self.vblank)
+        self.assertIn(
+            "state.ack_count_epoch.note_rearmed();",
+            _fn_body(vblank, "clear_readiness"),
+        )
+        self.assertIn(
+            "state.ack_count_epoch.note_rearmed();", _fn_body(vblank, "arm_head")
+        )
+        self.assertIn(
+            "state.ack_count_epoch.note_rearmed();",
+            _fn_body(vblank, "note_notifier_binding"),
+        )
+        self.assertNotIn("ack_count_epoch", _fn_body(vblank, "program_and_ack_head"))
+        self.assertEqual(self.vblank.count("state.ack_count_epoch.note_rearmed();"), 3)
 
     def test_opt_in_stays_unwired_default_deny(self) -> None:
         # FLIP-6: the hardwired opt_in_present literal was replaced by the

@@ -11,6 +11,7 @@ use nv_win_core::gpu::display::flip_chain_model::{
 };
 use nv_win_core::gpu::display::present_model::PresentFormat;
 use nv_win_core::gpu::display::scanout_backing::ScanoutBacking;
+use nv_win_core::gpu::display::vblank_notify_model::PresentCountEpoch;
 
 const ADDRESS: u64 = 0x1_0000_0000;
 const PITCH: u32 = 7680;
@@ -217,7 +218,9 @@ fn paired_put_receipt_preserves_adjacent_core_then_window_order() {
         ]
     );
     seq.sample_gets(1, 1, true, true).unwrap();
-    seq.observe_finished_records(&FINISHED, &FINISHED).unwrap();
+    let mut epoch = PresentCountEpoch::new();
+    seq.observe_finished_records(&FINISHED, &FINISHED, &mut epoch)
+        .unwrap();
     assert_eq!(
         seq.note_program_accepted(&mut chain, token),
         Ok(PublishOutcome::Accepted)
