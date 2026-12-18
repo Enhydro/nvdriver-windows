@@ -56,6 +56,9 @@ from audit_panic_sites import (  # noqa: E402
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+from refactor2_logical_sources import is_r2_portion, read_text_for  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
+
 SCAN_ROOT = "kernel-wddm/src"
 
 KIND_BLOCK = "block"
@@ -210,9 +213,12 @@ def audit_unsafe_safety(root: Optional[Path] = None) -> Dict[str, object]:
     by_file: Dict[str, Dict[str, int]] = {}
     files_scanned = 0
     total_sites = 0
+    registry = load_registry(scan_root)
     for path in sorted(src_dir.rglob("*.rs")):
         rel = "kernel-wddm/src/" + path.relative_to(src_dir).as_posix()
-        text = path.read_text(encoding="utf-8", errors="replace")
+        if is_r2_portion(registry, rel):
+            continue
+        text = read_text_for(registry, scan_root, path, errors="replace")
         files_scanned += 1
         total_sites += covered_count(text, rel)
         found = scan_text(text, rel)

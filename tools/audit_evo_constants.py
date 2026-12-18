@@ -47,6 +47,10 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from refactor2_logical_sources import read_text_for  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
 DEFAULT_REF_ROOT = (
     Path.home()
     / "nvdriver-ref"
@@ -239,11 +243,15 @@ def audit_evo_constants(root: Optional[Path] = None, ref_root: Optional[Path] = 
             seen_keys.add(key)
             entries.append(entry)
 
+    registry = load_registry(scan_root)
     for rel in SCAN_FILES:
         path = scan_root / rel
         if not path.is_file():
             continue
-        text = path.read_text(encoding="utf-8-sig", errors="replace")
+        text = read_text_for(
+            registry, scan_root, path,
+            encoding="utf-8-sig", errors="replace",
+        )
         decls = extract_const_decls(text, rel)
         decl_by_line = {int(d["line"]): d for d in decls}
 

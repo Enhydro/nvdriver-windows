@@ -53,6 +53,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import audit_model_wiring  # noqa: E402
+from refactor2_logical_sources import is_r2_portion, read_text_for  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
 
 ABI_SRC = Path("src/common/abi/src")
 NVIDIA_SRC = Path("src/nvidia/src")
@@ -89,10 +91,12 @@ def scan_rust_file(
     *,
     gate_unsafe: bool,
     gate_alloc: bool,
+    raw: Optional[str] = None,
 ) -> List[Dict[str, object]]:
     """Flag std/alloc/unsafe hits outside #[cfg(test)] code in one file."""
     rel = path.relative_to(root).as_posix()
-    raw = path.read_text(encoding="utf-8", errors="replace")
+    if raw is None:
+        raw = path.read_text(encoding="utf-8", errors="replace")
     if path.name == "tests.rs":
         return []  # test-only by construction (included #[cfg(test)])
     cleaned = audit_model_wiring.strip_comments_and_strings(raw)
@@ -232,14 +236,24 @@ def audit_rust_crate_hygiene(root: Optional[Path] = None) -> Dict[str, object]:
     ):
         if not (base / src_dir).is_dir():
             continue
+        registry = load_registry(base) if src_dir == KMD_SRC else None
         for path in sorted((base / src_dir).rglob("*.rs")):
+            rel = path.relative_to(base).as_posix()
+            if registry is not None and is_r2_portion(registry, rel):
+                continue
             files_scanned += 1
+            raw = (
+                read_text_for(registry, base, path, errors="replace")
+                if registry is not None
+                else path.read_text(encoding="utf-8", errors="replace")
+            )
             violations.extend(
                 scan_rust_file(
                     base,
                     path,
                     gate_unsafe=gate_unsafe,
                     gate_alloc=gate_alloc,
+                    raw=raw,
                 )
             )
     manifests = [check_manifest(base, rel) for rel in MANIFESTS]

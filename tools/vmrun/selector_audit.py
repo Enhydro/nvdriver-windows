@@ -64,6 +64,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 MODEL_REL = "src/nvidia/src/gpu/display/evo_gate_model.rs"
 AMPERE_REL = "kernel-wddm/src/gsp_session/ampere.rs"
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from refactor2_logical_sources import read_text_for  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
+
 EXPECTED_SEMANTICS = {
     0: "Off",
     1: "Probe",
@@ -171,8 +175,9 @@ def audit_source(root: Path, source_sha: Optional[str] = None) -> Dict[str, obje
             "SEMANTICS_MISSING_FILE", "critical",
             f"selector model not found: {MODEL_REL}", MODEL_REL))
     if ampere_path.is_file():
-        ampere_text = ampere_path.read_text(
-            encoding="utf-8", errors="replace")
+        registry = load_registry(root)
+        ampere_text = read_text_for(
+            registry, root, AMPERE_REL, errors="replace")
     else:
         findings.append(_finding(
             "AMPERE_MISSING_FILE", "critical",

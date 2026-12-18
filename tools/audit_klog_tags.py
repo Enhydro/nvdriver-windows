@@ -42,6 +42,10 @@ from typing import Dict, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCAN_REL = Path("kernel-wddm/src")
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from refactor2_logical_sources import is_r2_portion, read_text_for  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
 TAG_CHARSET_RE = re.compile(r"^[A-Za-z0-9]+$")
 CONST_TAG_RE = re.compile(
     r"\bconst\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*&\[u8(?:\s*;\s*\d+)?\]\s*=\s*b\"([^\"]*)\""
@@ -111,9 +115,15 @@ def audit_klog_tags(root: Optional[Path] = None, strict_length: bool = False) ->
     all_sites: List[Dict[str, object]] = []
     unresolved: List[Dict[str, object]] = []
     if src_dir.is_dir():
+        registry = load_registry(scan_root)
         for path in sorted(src_dir.rglob("*.rs")):
             rel = path.relative_to(scan_root).as_posix()
-            text = path.read_text(encoding="utf-8-sig", errors="replace")
+            if is_r2_portion(registry, rel):
+                continue
+            text = read_text_for(
+                registry, scan_root, path,
+                encoding="utf-8-sig", errors="replace",
+            )
             sites, unres = extract_call_sites(text, rel)
             all_sites.extend(sites)
             unresolved.extend(unres)

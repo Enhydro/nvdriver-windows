@@ -63,6 +63,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import audit_gate1_rm_controls as gate1_audit  # noqa: E402
 import audit_model_wiring  # noqa: E402
+from refactor2_logical_sources import is_r2_portion, read_text_for  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
 
 KMD_SRC = Path("kernel-wddm/src")
 DEFAULT_BASELINE = Path("tools/gate_isolation_baseline.json")
@@ -194,14 +196,18 @@ def find_gate_file(root: Path) -> Optional[GateFile]:
     kmd_root = root / KMD_SRC
     if not kmd_root.is_dir():
         return None
+    registry = load_registry(root)
     for path in sorted(kmd_root.rglob("*.rs")):
         if path.name == "tests.rs":
             continue
-        raw = path.read_text(encoding="utf-8", errors="replace")
+        rel = path.relative_to(root).as_posix()
+        if is_r2_portion(registry, rel):
+            continue
+        raw = read_text_for(registry, root, path, errors="replace")
         if GATES_FN not in raw:
             continue
         cleaned = audit_model_wiring.strip_comments_and_strings(raw)
-        gate = GateFile(root, path.relative_to(root).as_posix(), raw, cleaned)
+        gate = GateFile(root, rel, raw, cleaned)
         if GATES_FN in gate.fns:
             return gate
     return None

@@ -22,6 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
+from refactor2_logical_sources import read_logical_or_raw  # noqa: E402
 from audit_gate_isolation import (  # noqa: E402
     audit_gate_isolation,
     main,
@@ -336,7 +337,7 @@ class Gate1StructuralTests(unittest.TestCase):
             "kernel-wddm/src/gsp_session/ampere.rs",
             "src/nvidia/src/gpu/display/evo_gate_model.rs",
         ):
-            write(self.root, rel, (ROOT / rel).read_text(encoding="utf-8"))
+            write(self.root, rel, read_logical_or_raw(ROOT, rel, encoding="utf-8"))
         write(
             self.root,
             "tools/gate_isolation_baseline.json",

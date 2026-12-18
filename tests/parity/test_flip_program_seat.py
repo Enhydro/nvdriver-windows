@@ -18,9 +18,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 KERNEL_SRC = ROOT / "kernel-wddm" / "src"
 
+import sys
+sys.path.insert(0, str(ROOT / "tools"))
+from refactor2_logical_sources import read_logical_or_raw  # noqa: E402
+
 
 def _read(rel: str) -> str:
-    return (ROOT / rel).read_text(encoding="utf-8")
+    return read_logical_or_raw(ROOT, rel, encoding="utf-8")
 
 
 def _normalized(text: str) -> str:

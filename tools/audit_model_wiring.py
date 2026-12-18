@@ -75,6 +75,7 @@ from typing import Dict, List, Optional, Set, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from source_pin_registry import load_registry  # noqa: E402
+from refactor2_logical_sources import is_r2_portion, read_text_for  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -450,9 +451,13 @@ def audit_model_wiring(root: Optional[Path] = None) -> Dict[str, object]:
     model_names = set(discovered)
     all_sites: Dict[str, List[Dict[str, object]]] = {name: [] for name in model_names}
     if kmd_root.is_dir():
+        registry = load_registry(base)
         for path in sorted(kmd_root.rglob("*.rs")):
             rel = path.relative_to(base).as_posix()
-            scan = _FileScan(rel, path.read_text(encoding="utf-8", errors="replace"), model_names)
+            if is_r2_portion(registry, rel):
+                continue
+            raw = read_text_for(registry, base, path, errors="replace")
+            scan = _FileScan(rel, raw, model_names)
             scan.parse_uses()
             scan.scan_code()
             for name, sites in scan.sites.items():

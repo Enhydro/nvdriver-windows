@@ -18,6 +18,10 @@ ROOT = Path(__file__).resolve().parents[2]
 KLOG = ROOT / "kernel-wddm/src/klog.rs"
 AMPERE = ROOT / "kernel-wddm/src/gsp_session/ampere.rs"
 
+import sys
+sys.path.insert(0, str(ROOT / "tools"))
+from refactor2_logical_sources import read_logical_or_raw  # noqa: E402
+
 
 class Gate1FlushCensusTests(unittest.TestCase):
     def test_flush_is_bounded_and_passive_guarded(self) -> None:
@@ -29,7 +33,7 @@ class Gate1FlushCensusTests(unittest.TestCase):
         self.assertEqual(text.count("ZwWriteFile("), 1)
 
     def test_probe_flush_sites_are_not_isr_or_dpc(self) -> None:
-        text = AMPERE.read_text(encoding="utf-8")
+        text = read_logical_or_raw(ROOT, "kernel-wddm/src/gsp_session/ampere.rs", encoding="utf-8")
         # The retention seat must be the probe/gate path, not an ISR/DPC.
         self.assertGreaterEqual(text.count("flush_to_evo_file()"), 1)
         for fn in ("dxgk_ddi_interrupt_routine", "dxgk_ddi_dpc_routine"):

@@ -86,6 +86,10 @@ from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from refactor2_logical_sources import is_r2_portion, read_text_for  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCAN_ROOTS = (
     "kernel-wddm/src",
@@ -624,13 +628,18 @@ def audit_panic_sites(root: Optional[Path] = None) -> Dict[str, object]:
     """Scan the repository; returns the JSON schema."""
     repo = (root or REPO_ROOT).resolve()
     files = rust_files(repo)
+    registry = load_registry(repo)
     totals = {kind: 0 for kind in KINDS}
     by_file: Dict[str, Dict[str, int]] = {}
     sites: List[Dict[str, object]] = []
+    files_scanned = 0
 
     for path in files:
         rel = _relative(path, repo)
-        text = path.read_text(encoding="utf-8", errors="replace")
+        if is_r2_portion(registry, rel):
+            continue
+        files_scanned += 1
+        text = read_text_for(registry, repo, path, errors="replace")
         file_sites = scan_text(text, rel)
         if not file_sites:
             continue
@@ -643,7 +652,7 @@ def audit_panic_sites(root: Optional[Path] = None) -> Dict[str, object]:
 
     return {
         "ok": not sites,
-        "files": len(files),
+        "files": files_scanned,
         "totals": totals,
         "by_file": by_file,
         "sites": sites,

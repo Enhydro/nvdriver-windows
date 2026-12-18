@@ -51,6 +51,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import audit_model_wiring  # noqa: E402
+from refactor2_logical_sources import is_r2_portion, read_text_for  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
 
 KMD_SRC = Path("kernel-wddm/src")
 DEFAULT_BASELINE = Path("tools/irql_baseline.json")
@@ -127,10 +129,11 @@ def _irql_from_comment_lines(lines: List[str]) -> Optional[str]:
     return best
 
 
-def scan_file(root: Path, path: Path) -> List[Dict[str, object]]:
+def scan_file(root: Path, path: Path, raw: Optional[str] = None) -> List[Dict[str, object]]:
     """All IRQL gaps in one kernel-wddm source file."""
     rel = path.relative_to(root).as_posix()
-    raw = path.read_text(encoding="utf-8", errors="replace")
+    if raw is None:
+        raw = path.read_text(encoding="utf-8", errors="replace")
     raw_lines = raw.splitlines()
     cleaned = audit_model_wiring.strip_comments_and_strings(raw)
     module_irql = _irql_from_comment_lines(
@@ -254,9 +257,14 @@ def audit_irql_docs(
     kmd_root = base / KMD_SRC
     files_scanned = 0
     if kmd_root.is_dir():
+        registry = load_registry(base)
         for path in sorted(kmd_root.rglob("*.rs")):
+            rel = path.relative_to(base).as_posix()
+            if is_r2_portion(registry, rel):
+                continue
             files_scanned += 1
-            gaps.extend(scan_file(base, path))
+            raw = read_text_for(registry, base, path, errors="replace")
+            gaps.extend(scan_file(base, path, raw=raw))
     gaps.sort(
         key=lambda g: (
             str(g["file"]),

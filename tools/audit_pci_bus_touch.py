@@ -57,6 +57,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import audit_model_wiring  # noqa: E402
+from refactor2_logical_sources import is_r2_portion, read_text_for  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
 
 KMD_SRC = Path("kernel-wddm/src")
 DEFAULT_BASELINE = Path("tools/pci_bus_touch_baseline.json")
@@ -145,10 +147,11 @@ def _documented_irql(preceding: List[str], body_first: List[str], module_lines: 
     return best
 
 
-def scan_file(root: Path, path: Path) -> Tuple[List[Dict[str, object]], List[Dict[str, object]]]:
+def scan_file(root: Path, path: Path, raw: Optional[str] = None) -> Tuple[List[Dict[str, object]], List[Dict[str, object]]]:
     """Return (sites, violations) for one kernel-wddm source file."""
     rel = path.relative_to(root).as_posix()
-    raw = path.read_text(encoding="utf-8", errors="replace")
+    if raw is None:
+        raw = path.read_text(encoding="utf-8", errors="replace")
     cleaned = audit_model_wiring.strip_comments_and_strings(raw)
     raw_lines = raw.splitlines()
     spans = audit_model_wiring.cfg_block_spans(cleaned)
@@ -333,11 +336,16 @@ def audit_pci_bus_touch(
     kmd_root = base / KMD_SRC
     files_scanned = 0
     if kmd_root.is_dir():
+        registry = load_registry(base)
         for path in sorted(kmd_root.rglob("*.rs")):
             if path.name == "tests.rs":
                 continue
+            rel = path.relative_to(base).as_posix()
+            if is_r2_portion(registry, rel):
+                continue
             files_scanned += 1
-            file_sites, file_violations = scan_file(base, path)
+            raw = read_text_for(registry, base, path, errors="replace")
+            file_sites, file_violations = scan_file(base, path, raw=raw)
             sites.extend(file_sites)
             violations.extend(file_violations)
     sites.sort(key=lambda s: (str(s["file"]), int(s["line"]), str(s["fn"])))

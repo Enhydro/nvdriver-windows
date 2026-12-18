@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Tuple
 
 import audit_model_wiring
+from refactor2_logical_sources import is_r2_portion, read_text_for
+from source_pin_registry import load_registry
 
 from .constants import (
     EXCLUDED_DIR_PARTS,
@@ -96,7 +98,8 @@ def cleaned_lines(
 def load_source_view(root: Path, path: Path) -> SourceView:
     """Read one file and index its Rust function ranges."""
     rel = path.relative_to(root).as_posix()
-    raw = path.read_text(encoding="utf-8", errors="replace")
+    registry = load_registry(root)
+    raw = read_text_for(registry, root, path, errors="replace")
     ext = path.suffix.lower()
     cleaned, raw_lines, spans = cleaned_lines(raw, ext)
     joined = "\n".join(cleaned)
@@ -135,6 +138,7 @@ def iter_scan_files(root: Path) -> List[Path]:
         base = root / rel_dir
         if not base.is_dir():
             continue
+        registry = load_registry(root)
         for path in sorted(base.rglob("*")):
             if not path.is_file() or path.suffix.lower() not in SCANNED_EXTENSIONS:
                 continue
@@ -143,6 +147,8 @@ def iter_scan_files(root: Path) -> List[Path]:
             if any(part in EXCLUDED_DIR_PARTS for part in parts):
                 continue
             if rel in EXCLUDED_FILES or is_test_path(rel):
+                continue
+            if is_r2_portion(registry, rel):
                 continue
             files.append(path)
     return files

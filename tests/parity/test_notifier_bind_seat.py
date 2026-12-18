@@ -26,11 +26,12 @@ ROOT = Path(__file__).resolve().parents[2]
 KERNEL_SRC = ROOT / "kernel-wddm" / "src"
 sys.path.insert(0, str(ROOT / "tools"))
 
-from source_pin_registry import read_logical_source  # noqa: E402
+from refactor2_logical_sources import is_r2_portion, read_logical_or_raw, read_text_for  # noqa: E402
+from source_pin_registry import load_registry, read_logical_source  # noqa: E402
 
 
 def _read(rel: str) -> str:
-    return (ROOT / rel).read_text(encoding="utf-8")
+    return read_logical_or_raw(ROOT, rel, encoding="utf-8")
 
 
 def _read_dxgk_logical() -> str:
@@ -178,11 +179,15 @@ class NotifierBindSeatTests(unittest.TestCase):
 
     def test_exactly_one_rearm_call_site_before_seat_push(self) -> None:
         sites = []
+        registry = load_registry(ROOT)
         for path in sorted(KERNEL_SRC.rglob("*.rs")):
-            normalized = _normalized(path.read_text(encoding="utf-8"))
+            rel = path.relative_to(ROOT).as_posix()
+            if is_r2_portion(registry, rel):
+                continue
+            normalized = _normalized(read_text_for(registry, ROOT, path, encoding="utf-8"))
             count = normalized.count("note_notifier_rearmed(")
             if count:
-                sites.append((path.relative_to(ROOT).as_posix(), count))
+                sites.append((rel, count))
         self.assertEqual(
             [s for s in sites if s[0] != "kernel-wddm/src/vblank_chain.rs"],
             [],

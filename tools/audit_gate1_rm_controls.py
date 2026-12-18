@@ -4,11 +4,17 @@
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-AMPERE = ROOT / "kernel-wddm/src/gsp_session/ampere.rs"
+AMPERE_REL = "kernel-wddm/src/gsp_session/ampere.rs"
+AMPERE = ROOT / AMPERE_REL
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from refactor2_logical_sources import read_text_for  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
 
 # RM control IDs with a state-changing operation or request-dependent mutation.
 # DP_AUXCH_CTRL is intentionally included because write requests mutate the sink;
@@ -92,7 +98,8 @@ def instance_memory_guarded(display_probe_body: str) -> bool:
 
 
 def main() -> int:
-    source = AMPERE.read_text(encoding="utf-8")
+    registry = load_registry(ROOT)
+    source = read_text_for(registry, ROOT, AMPERE_REL, encoding="utf-8")
     failures: list[str] = []
 
     for name in GATE1_FUNCTIONS:

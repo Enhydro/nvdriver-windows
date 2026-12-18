@@ -31,7 +31,8 @@ from audit_gate6_packet import (  # noqa: E402
     main,
     validate_packet,
 )
-from source_pin_registry import read_logical_source  # noqa: E402
+from refactor2_logical_sources import is_r2_portion, read_text_for  # noqa: E402
+from source_pin_registry import load_registry, read_logical_source  # noqa: E402
 
 SHA = "a" * 64
 
@@ -784,14 +785,20 @@ class KlogCounterSourceTests(unittest.TestCase):
     def _source(rel: str) -> str:
         if rel == "dxgk.rs":
             return read_logical_source(ROOT, "kernel-wddm/src/dxgk.rs")
-        return (KERNEL / rel).read_text(encoding="utf-8")
+        full_rel = "kernel-wddm/src/" + rel
+        registry = load_registry(ROOT)
+        return read_text_for(registry, ROOT, full_rel, encoding="utf-8")
 
     @staticmethod
     def _all_source() -> str:
-        return "\n".join(
-            path.read_text(encoding="utf-8", errors="replace")
-            for path in sorted(KERNEL.rglob("*.rs"))
-        )
+        registry = load_registry(ROOT)
+        parts = []
+        for path in sorted(KERNEL.rglob("*.rs")):
+            rel = path.relative_to(ROOT).as_posix()
+            if is_r2_portion(registry, rel):
+                continue
+            parts.append(read_text_for(registry, ROOT, path, encoding="utf-8"))
+        return "\n".join(parts)
 
     def test_required_klog_tags_present(self) -> None:
         for tag, rel in COUNTER_SOURCES.items():

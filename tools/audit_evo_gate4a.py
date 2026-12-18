@@ -4,11 +4,17 @@
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-AMPERE = ROOT / "kernel-wddm/src/gsp_session/ampere.rs"
+AMPERE_REL = "kernel-wddm/src/gsp_session/ampere.rs"
+AMPERE = ROOT / AMPERE_REL
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from refactor2_logical_sources import read_text_for  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
 POLICY = ROOT / "src/nvidia/src/gpu/display/evo_gate_model.rs"
 
 
@@ -31,7 +37,8 @@ def function_body(source: str, name: str) -> str:
 def main() -> int:
     failures: list[str] = []
     policy = POLICY.read_text(encoding="utf-8")
-    ampere = AMPERE.read_text(encoding="utf-8")
+    registry = load_registry(ROOT)
+    ampere = read_text_for(registry, ROOT, AMPERE_REL, encoding="utf-8")
 
     selector = function_body(policy, "action_for_gate")
     if not re.search(r"5\s*=>\s*EvoGateAction::DpTrainingDenied", selector):

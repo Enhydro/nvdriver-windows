@@ -34,9 +34,14 @@ ROOT = Path(__file__).resolve().parents[2]
 KERNEL_SRC = ROOT / "kernel-wddm" / "src"
 CORE_SRC = ROOT / "src" / "nvidia" / "src"
 
+import sys
+sys.path.insert(0, str(ROOT / "tools"))
+from refactor2_logical_sources import is_r2_portion, read_logical_or_raw  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
+
 
 def _read(rel: str) -> str:
-    return (ROOT / rel).read_text(encoding="utf-8")
+    return read_logical_or_raw(ROOT, rel, encoding="utf-8")
 
 
 def _strip_comments_and_strings(src: str) -> str:
@@ -131,8 +136,11 @@ def _rust_files(root: Path) -> list[Path]:
 
 def _production_files(root: Path) -> list[Path]:
     files = []
+    registry = load_registry(ROOT)
     for path in _rust_files(root):
         if path.name == "tests.rs" or "tests" in path.parts:
+            continue
+        if is_r2_portion(registry, path.relative_to(ROOT).as_posix()):
             continue
         files.append(path)
     return files
@@ -151,7 +159,7 @@ class OptInPersistencePinTests(unittest.TestCase):
         offenders: list[str] = []
         for base in (KERNEL_SRC, CORE_SRC):
             for path in _production_files(base):
-                prod = _production_text(path.read_text(encoding="utf-8"))
+                prod = _production_text(_read(path.relative_to(ROOT).as_posix()))
                 if re.search(r"opt_in_present\s*:\s*true\b", prod):
                     offenders.append(str(path.relative_to(ROOT)))
         self.assertEqual(
@@ -188,7 +196,7 @@ class OptInPersistencePinTests(unittest.TestCase):
         # Exactly one production OptInState construction across kernel-wddm.
         constructions = 0
         for path in _production_files(KERNEL_SRC):
-            prod = _production_text(path.read_text(encoding="utf-8"))
+            prod = _production_text(_read(path.relative_to(ROOT).as_posix()))
             constructions += prod.count("OptInState::new()")
         self.assertEqual(constructions, 1)
 
@@ -344,7 +352,7 @@ class OptInPersistencePinTests(unittest.TestCase):
         self.assertEqual(defs, 1)
         call_sites: list[tuple[str, int]] = []
         for path in _production_files(KERNEL_SRC):
-            text = _production_text(path.read_text(encoding="utf-8"))
+            text = _production_text(_read(path.relative_to(ROOT).as_posix()))
             count = len(re.findall(r"\.note_gate6_authorized\s*\(", text))
             if count:
                 call_sites.append((str(path.relative_to(ROOT)), count))
@@ -378,7 +386,7 @@ class OptInPersistencePinTests(unittest.TestCase):
             rel = str(path.relative_to(ROOT))
             if rel in allowed:
                 continue
-            prod = _production_text(path.read_text(encoding="utf-8"))
+            prod = _production_text(_read(path.relative_to(ROOT).as_posix()))
             for needle in needles:
                 if needle in prod:
                     offenders.append(f"{rel}:{needle}")
@@ -399,7 +407,7 @@ class OptInPersistencePinTests(unittest.TestCase):
                 self.assertNotIn(needle, text, f"{rel}:{needle}")
         # authorize itself has zero production callers (enabling locked).
         all_prod = "\n".join(
-            _production_text(p.read_text(encoding="utf-8"))
+            _production_text(_read(p.relative_to(ROOT).as_posix()))
             for p in _production_files(KERNEL_SRC)
         )
         self.assertNotIn("optin_state::authorize", all_prod)

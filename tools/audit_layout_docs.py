@@ -67,6 +67,10 @@ RUST_SRC_DIRS = (
     "src/common/abi/src",
 )
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from refactor2_logical_sources import is_r2_portion, read_text_for  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
+
 INT_RE = r"(?:0x[0-9a-fA-F]+|\d+)"
 FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -662,9 +666,13 @@ def audit_layout_docs(
         text = path.read_text(encoding="utf-8", errors="replace")
         _aggregate(parse_doc_layouts(text, _relative(path, repo)), doc_store)
     code_store: Store = {}
+    registry = load_registry(repo)
     for path in _rust_files(repo):
-        text = path.read_text(encoding="utf-8", errors="replace")
-        _aggregate(parse_rust_layouts(text, _relative(path, repo)), code_store)
+        rel = _relative(path, repo)
+        if is_r2_portion(registry, rel):
+            continue
+        text = read_text_for(registry, repo, path, errors="replace")
+        _aggregate(parse_rust_layouts(text, rel), code_store)
 
     wanted = None
     if structs:

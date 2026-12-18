@@ -63,6 +63,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import audit_model_wiring  # noqa: E402
+from refactor2_logical_sources import read_text_for  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
 
 KMD_SRC = Path("kernel-wddm/src")
 DEFAULT_BASELINE = Path("tools/dma_allocation_baseline.json")
@@ -146,10 +148,11 @@ class FunctionSpans:
         return "<module>"
 
 
-def scan_file(root: Path, path: Path) -> List[Dict[str, object]]:
+def scan_file(root: Path, path: Path, raw: Optional[str] = None) -> List[Dict[str, object]]:
     """Return every raw-Mm/DmaAllocation site in one kernel-wddm source file."""
     rel = path.relative_to(root).as_posix()
-    raw = path.read_text(encoding="utf-8", errors="replace")
+    if raw is None:
+        raw = path.read_text(encoding="utf-8", errors="replace")
     cleaned = audit_model_wiring.strip_comments_and_strings(raw)
     raw_lines = raw.splitlines()
     functions = FunctionSpans(raw, cleaned)
@@ -240,11 +243,18 @@ def audit_dma_allocation(
     kmd_root = base / KMD_SRC
     files_scanned = 0
     if kmd_root.is_dir():
+        registry = load_registry(base)
         for path in sorted(kmd_root.rglob("*.rs")):
             if path.name == "tests.rs":
                 continue
+            rel = path.relative_to(base).as_posix()
+            if registry.is_portion(rel):
+                continue
             files_scanned += 1
-            sites.extend(scan_file(base, path))
+            raw = read_text_for(
+                registry, base, path, errors="replace", all_registered=True
+            )
+            sites.extend(scan_file(base, path, raw=raw))
     sites.sort(
         key=lambda s: (
             str(s["file"]),

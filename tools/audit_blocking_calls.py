@@ -65,6 +65,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import audit_model_wiring  # noqa: E402
+from refactor2_logical_sources import is_r2_portion, read_text_for  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
 
 KMD_SRC = Path("kernel-wddm/src")
 DEFAULT_BASELINE = Path("tools/blocking_baseline.json")
@@ -208,11 +210,14 @@ def collect_functions(root: Path) -> Dict[str, List[FnInfo]]:
     kmd_root = root / KMD_SRC
     if not kmd_root.is_dir():
         return by_name
+    registry = load_registry(root)
     for path in sorted(kmd_root.rglob("*.rs")):
         if path.name == "tests.rs":
             continue
         rel = path.relative_to(root).as_posix()
-        raw = path.read_text(encoding="utf-8", errors="replace")
+        if is_r2_portion(registry, rel):
+            continue
+        raw = read_text_for(registry, root, path, errors="replace")
         cleaned = audit_model_wiring.strip_comments_and_strings(raw)
         spans = audit_model_wiring.cfg_block_spans(cleaned)
         raw_lines = raw.splitlines()

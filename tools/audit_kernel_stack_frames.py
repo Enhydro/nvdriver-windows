@@ -68,6 +68,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import audit_model_wiring  # noqa: E402
+from refactor2_logical_sources import is_r2_portion, read_text_for  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
 
 SCAN_DIRS = (
     Path("kernel-wddm/src"),
@@ -152,19 +154,25 @@ def parse_int(token: str) -> Optional[int]:
 
 def iter_rs_files(root: Path) -> List[Path]:
     files: List[Path] = []
+    registry = load_registry(root)
     for rel_dir in SCAN_DIRS:
         base = root / rel_dir
         if base.is_dir():
-            files.extend(sorted(base.rglob("*.rs")))
+            for path in sorted(base.rglob("*.rs")):
+                rel = path.relative_to(root).as_posix()
+                if is_r2_portion(registry, rel):
+                    continue
+                files.append(path)
     return files
 
 
 def build_size_table(root: Path, files: List[Path]) -> Dict[str, int]:
     """Repo-wide size_of layout-proof table: type name -> bytes."""
     table: Dict[str, int] = {}
+    registry = load_registry(root)
     for path in files:
         text = audit_model_wiring.strip_comments_and_strings(
-            path.read_text(encoding="utf-8", errors="replace")
+            read_text_for(registry, root, path, errors="replace")
         )
         for regex in (SIZE_OF_EQ_RE, SIZE_OF_ASSERT_EQ_RE):
             for match in regex.finditer(text):
@@ -299,8 +307,9 @@ def _body_span(cleaned: str, sig_end: int) -> Tuple[int, int]:
 def collect_return_types(files: List[Path], root: Path) -> Dict[str, str]:
     """fn name -> declared return-type text (last in file wins, sorted scan)."""
     returns: Dict[str, str] = {}
+    registry = load_registry(root)
     for path in files:
-        raw = path.read_text(encoding="utf-8", errors="replace")
+        raw = read_text_for(registry, root, path, errors="replace")
         cleaned = audit_model_wiring.strip_comments_and_strings(raw)
         for match in FN_RE.finditer(raw):
             open_brace, _ = _body_span(cleaned, match.end())
@@ -315,13 +324,17 @@ def collect_return_types(files: List[Path], root: Path) -> Dict[str, str]:
     return returns
 
 
-def collect_const_ints(files: List[Path]) -> Dict[str, int]:
+def collect_const_ints(files: List[Path], root: Optional[Path] = None) -> Dict[str, int]:
     """Repo-wide integer consts (cross-module array counts like EDID bytes)."""
     consts: Dict[str, int] = {}
+    registry = load_registry(root) if root is not None else None
     for path in files:
-        text = audit_model_wiring.strip_comments_and_strings(
-            path.read_text(encoding="utf-8", errors="replace")
+        raw = (
+            read_text_for(registry, root, path, errors="replace")
+            if registry is not None and root is not None
+            else path.read_text(encoding="utf-8", errors="replace")
         )
+        text = audit_model_wiring.strip_comments_and_strings(raw)
         for match in CONST_INT_RE.finditer(text):
             value = parse_int(match.group(2))
             if value is not None:
@@ -375,7 +388,8 @@ def scan_file_records(
     rel = path.relative_to(root).as_posix()
     if path.name == "tests.rs":
         return []
-    raw = path.read_text(encoding="utf-8", errors="replace")
+    registry = load_registry(root)
+    raw = read_text_for(registry, root, path, errors="replace")
     cleaned = audit_model_wiring.strip_comments_and_strings(raw)
     spans = audit_model_wiring.cfg_block_spans(cleaned)
     const_ints: Dict[str, int] = dict(repo_consts) if kernel_mode else {}
@@ -591,7 +605,7 @@ def audit_kernel_stack_frames(
     ext_size_table = dict(size_table)
     ext_size_table.update(KERNEL_LAYOUT_HINTS)
     return_types = collect_return_types(files, base)
-    repo_consts = collect_const_ints(files)
+    repo_consts = collect_const_ints(files, base)
     all_records_ext: List[Dict[str, object]] = []
     kernel_records: List[Dict[str, object]] = []
     core_records_old: List[Dict[str, object]] = []

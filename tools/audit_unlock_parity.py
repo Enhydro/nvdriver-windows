@@ -43,6 +43,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 NVIDIA_SRC = Path("src/nvidia/src")
 KERNEL_SRC = Path("kernel-wddm/src")
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from refactor2_logical_sources import is_r2_portion, read_text_for  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
+
 REQUIRED_CONSTANTS = [
     "SYSTEM_FEATURES_UNLOCKED_MASK",
     "NVENC_SESSIONS_UNLIMITED",
@@ -150,9 +154,15 @@ def _read_tree(root: Path, subdir: Path) -> Dict[str, str]:
     base = Path(root) / subdir
     texts: Dict[str, str] = {}
     if base.is_dir():
+        registry = load_registry(root)
         for path in sorted(base.rglob("*.rs")):
             rel = path.relative_to(Path(root)).as_posix()
-            texts[rel] = path.read_text(encoding="utf-8-sig", errors="replace")
+            if is_r2_portion(registry, rel):
+                continue
+            texts[rel] = read_text_for(
+                registry, root, path,
+                encoding="utf-8-sig", errors="replace",
+            )
     return texts
 
 
