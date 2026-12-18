@@ -24,7 +24,7 @@ Totals: 38 files scanned, 57 sites, 0 violations (0 baselined, 0 new, 0 stale ba
 | `kernel-wddm/src/dxgk.rs:2291` | `dxgk_ddi_start_device` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/dxgk.rs:2303` | `dxgk_ddi_start_device` | own_bar_mmio | MmMapIoSpaceEx(bar1.physical_address + 0x0010_0000) | - | no |
 | `kernel-wddm/src/dxgk.rs:5917` | `hw_completion_poller` | own_bar_mmio | MmMapIoSpaceEx(pa) | PASSIVE_LEVEL | no |
-| `kernel-wddm/src/dxgk/kmdod/vidpn.rs:1034` | `present_display_only` | own_bar_mmio | write32 via mapped BAR window | PASSIVE_LEVEL | no |
+| `kernel-wddm/src/dxgk/kmdod/vidpn.rs:1035` | `present_display_only` | own_bar_mmio | write32 via mapped BAR window | PASSIVE_LEVEL | no |
 | `kernel-wddm/src/dxgk/notifier_bind.rs:90` | `map_record_page` | own_bar_mmio | MmMapIoSpaceEx(page_pa) | - | no |
 | `kernel-wddm/src/gsp_session.rs:134` | `write32` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/gsp_session.rs:425` | `enqueue_scratch_cmdq` | own_bar_mmio | write32 via mapped BAR window | - | no |

@@ -14,7 +14,7 @@ Overall: **PASS** (13/13 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=176 checked=1039 broken=0 |
+| Docs Links | PASS | files=176 checked=1041 broken=0 |
 | Klog Tags | PASS | unique=346 sites=450 violations=0 |
 | Generated Docs Freshness | PASS | checked=21 stale=0 |
 | Model-to-KMD Wiring | PASS | models=77 wired=7 partial=36 unwired=34 |
@@ -70,7 +70,7 @@ Status: **PASS** `[V]` — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** `[V]` — files=176 checked=1039 broken=0
+Status: **PASS** `[V]` — files=176 checked=1041 broken=0
 
 ## Klog Tags
 
