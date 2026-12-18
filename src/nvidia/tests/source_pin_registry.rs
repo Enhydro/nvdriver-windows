@@ -104,5 +104,5 @@ fn real_registry_resolves_existing_pin_source() {
     let paths =
         source_pins::resolve_paths_in(&source_pins::repo_root(), "src/nvidia/src/rmapi/mod.rs")
             .expect("real registry paths");
-    assert_eq!(paths.len(), 1);
+    assert_eq!(paths.len(), 13);
 }

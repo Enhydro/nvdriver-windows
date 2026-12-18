@@ -52,7 +52,7 @@ src/nvidia/src/gpu/vidmm_model.rs	src/nvidia/src/gpu/vidmm_model.rs	src/nvidia/s
 src/nvidia/src/gpu/vram_vaspace_model/tests.rs	src/nvidia/src/gpu/vram_vaspace_model/tests.rs
 src/nvidia/src/optin_state.rs	src/nvidia/src/optin_state.rs
 src/nvidia/src/rmapi/controls.rs	src/nvidia/src/rmapi/controls.rs	src/nvidia/src/rmapi/controls/cmd.rs,src/nvidia/src/rmapi/controls/constants.rs,src/nvidia/src/rmapi/controls/chip_specs.rs,src/nvidia/src/rmapi/controls/handlers.rs,src/nvidia/src/rmapi/controls/dispatch.rs
-src/nvidia/src/rmapi/mod.rs	src/nvidia/src/rmapi/mod.rs
+src/nvidia/src/rmapi/mod.rs	src/nvidia/src/rmapi/mod.rs	src/nvidia/src/rmapi/bounds.rs,src/nvidia/src/rmapi/identity.rs,src/nvidia/src/rmapi/server.rs,src/nvidia/src/rmapi/server_objects.rs,src/nvidia/src/rmapi/server_controls.rs,src/nvidia/src/rmapi/server_escape.rs,src/nvidia/src/rmapi/server_admin.rs,src/nvidia/src/rmapi/escape_dispatch.rs,src/nvidia/src/rmapi/umdriver_private.rs,src/nvidia/src/rmapi/gpu_mmu.rs,src/nvidia/src/rmapi/driver_caps.rs,src/nvidia/src/rmapi/segments.rs
 src/nvidia/tests/fuzz_coverage_closers.rs	src/nvidia/tests/fuzz_coverage_closers.rs
 src/nvidia/tests/fuzz_models.rs	src/nvidia/tests/fuzz_models.rs
 src/nvidia/tests/gate5_review.rs	src/nvidia/tests/gate5_review.rs
