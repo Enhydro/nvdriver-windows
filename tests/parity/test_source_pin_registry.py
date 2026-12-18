@@ -12,6 +12,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
+import audit_klog_budget  # noqa: E402
+import audit_kmd_readiness  # noqa: E402
+import audit_wddm_stubs  # noqa: E402
+import generate_parity_dashboard  # noqa: E402
+import run_offline_parity_checks  # noqa: E402
 import source_pin_registry as spr  # noqa: E402
 from audit_cpl_abi import build_report as cpl_abi_report  # noqa: E402
 from audit_display_ddis import build_report as display_report  # noqa: E402
@@ -227,6 +232,162 @@ class ToolIntegrationRedGreenTests(unittest.TestCase):
             mutant = cpl_abi_report(**kwargs)
             rec2 = next(r for r in mutant["escapes"] if r["escape_id"] == "KMD_FOO")
             self.assertFalse(rec2["kernel"]["handled"])
+
+    def test_wddm_stub_auditor_scans_dxgk_portion_through_registry(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            write(root, "kernel-wddm/src/dxgk.rs", "// facade\n")
+            write(
+                root,
+                "kernel-wddm/src/dxgk/escape.rs",
+                "unsafe extern \"system\" fn dxgk_ddi_escape(_ctx: Pvoid) -> NtStatusRaw {\n"
+                "    klog::record(b\"Esc\", 0, 0, 0, 0);\n"
+                "    NtStatus::SUCCESS.raw()\n"
+                "}\n",
+            )
+            inf = write(root, "packaging/inf/nvdriver_wddm.inf", "")
+            src_root = root / "src/nvidia/src"
+            write(root, "src/nvidia/src/lib.rs", "")
+            write_registry(
+                root,
+                ["kernel-wddm/src/dxgk.rs\tkernel-wddm/src/dxgk.rs\t"
+                 "kernel-wddm/src/dxgk/escape.rs"],
+            )
+            report = audit_wddm_stubs.build_report(
+                inf_path=inf, src_root=src_root, repo_root=root
+            )
+            self.assertEqual(report["ddi"]["total"], 1)
+            handler = report["ddi"]["handlers"][0]
+            self.assertEqual(handler["name"], "dxgk_ddi_escape")
+            self.assertEqual(handler["file"], "kernel-wddm/src/dxgk.rs")
+            self.assertEqual(handler["line"], 2)
+            self.assertEqual(handler["classification"], "logging_or_partial")
+
+            # Explicit --dxgk override still reads only that file.
+            override = write(root, "override.rs", "// no handlers\n")
+            direct = audit_wddm_stubs.build_report(
+                dxgk_path=override, inf_path=inf,
+                src_root=src_root, repo_root=root,
+            )
+            self.assertEqual(direct["ddi"]["total"], 0)
+            self.assertEqual(direct["sources"]["dxgk"], "override.rs")
+
+            # RED mutant: drop the portion row -> facade alone has no handler.
+            write_registry(
+                root, ["kernel-wddm/src/dxgk.rs\tkernel-wddm/src/dxgk.rs"]
+            )
+            mutant = audit_wddm_stubs.build_report(
+                inf_path=inf, src_root=src_root, repo_root=root
+            )
+            self.assertEqual(mutant["ddi"]["total"], 0)
+
+    def test_klog_budget_folds_dxgk_portion_through_registry(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            write(
+                root,
+                "kernel-wddm/src/klog.rs",
+                "pub fn record(tag: &[u8], a: u64, b: u64, c: u64, d: u64) {}\n",
+            )
+            write(root, "kernel-wddm/src/dxgk.rs", "// facade\nfn helper() {}\n")
+            write(
+                root,
+                "kernel-wddm/src/dxgk/power.rs",
+                "unsafe extern \"system\" fn dxgk_ddi_set_pointer_position() {\n"
+                "    klog::record(b\"Mouse\", 0, 0, 0, 0);\n"
+                "}\n",
+            )
+            write_registry(
+                root,
+                ["kernel-wddm/src/dxgk.rs\tkernel-wddm/src/dxgk.rs\t"
+                 "kernel-wddm/src/dxgk/power.rs"],
+            )
+            baseline = root / "tools/klog_budget_baseline.json"
+            report = audit_klog_budget.audit_klog_budget(root, baseline)
+            self.assertEqual(report["totals"]["files_scanned"], 2)
+            self.assertEqual(report["totals"]["sites"], 1)
+            site = report["sites"][0]
+            self.assertEqual(site["file"], "kernel-wddm/src/dxgk.rs")
+            self.assertEqual(site["line"], 4)
+
+            # RED mutant: without the portion row the chunk is scanned only
+            # as its own file, changing the baseline file key.
+            write_registry(
+                root, ["kernel-wddm/src/dxgk.rs\tkernel-wddm/src/dxgk.rs"]
+            )
+            mutant = audit_klog_budget.audit_klog_budget(root, baseline)
+            self.assertEqual(mutant["sites"][0]["file"], "kernel-wddm/src/dxgk/power.rs")
+
+    def test_kmd_readiness_scans_dxgk_portion_through_registry(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            write(
+                root,
+                "docs/PARITY_CHECKLIST.md",
+                "| Handler | Location | Class | Priority | Burn-down note |\n"
+                "|---|---|---|---|---|\n"
+                "| `dxgk_ddi_query_child_relations` | `kernel-wddm/src/dxgk.rs:10` "
+                "| logging_or_partial | P0 | log-only |\n"
+                "| Priority | Count |\n"
+                "|---|---:|\n"
+                "| P0 | 6 |\n",
+            )
+            write(root, "kernel-wddm/src/dxgk.rs", "// facade\n")
+            write(
+                root,
+                "kernel-wddm/src/dxgk/vidpn.rs",
+                "unsafe extern \"system\" fn dxgk_ddi_query_child_relations() {}\n",
+            )
+            write_registry(
+                root,
+                ["kernel-wddm/src/dxgk.rs\tkernel-wddm/src/dxgk.rs\t"
+                 "kernel-wddm/src/dxgk/vidpn.rs"],
+            )
+            report = audit_kmd_readiness.audit_kmd_readiness(root)
+            item = next(
+                i for i in report["items"]
+                if i["handler"] == "dxgk_ddi_query_child_relations"
+            )
+            self.assertEqual(item["dxgk_line"], 2)
+            self.assertEqual(
+                item["dxgk_location"], "kernel-wddm/src/dxgk.rs:2"
+            )
+
+            write_registry(
+                root, ["kernel-wddm/src/dxgk.rs\tkernel-wddm/src/dxgk.rs"]
+            )
+            mutant = audit_kmd_readiness.audit_kmd_readiness(root)
+            item2 = next(
+                i for i in mutant["items"]
+                if i["handler"] == "dxgk_ddi_query_child_relations"
+            )
+            self.assertIsNone(item2["dxgk_location"])
+            self.assertIn(
+                "dxgk_ddi_query_child_relations", mutant["missing_in_dxgk"]
+            )
+
+    def test_dashboard_and_runner_fail_closed_on_missing_dxgk_portion(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            write_registry(
+                root,
+                ["kernel-wddm/src/dxgk.rs\tkernel-wddm/src/dxgk.rs\t"
+                 "kernel-wddm/src/dxgk/missing.rs"],
+            )
+            sections = generate_parity_dashboard.collect_section_payloads(root)
+            self.assertEqual(
+                len(sections), len(generate_parity_dashboard.SECTION_NAMES)
+            )
+            self.assertTrue(all(s["status"] == "FAIL" for s in sections))
+            self.assertIn(
+                "logical dxgk source unavailable", sections[0]["summary"]
+            )
+            entry = run_offline_parity_checks._check_wddm_audit(root)
+            self.assertFalse(entry["ok"])
+            self.assertEqual(entry["exit_code"], 2)
+            self.assertIn(
+                "logical dxgk source unavailable", entry["detail"]
+            )
 
     def test_display_auditor_scans_rmapi_portion_through_registry(self):
         with tempfile.TemporaryDirectory() as td:

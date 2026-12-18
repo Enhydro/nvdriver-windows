@@ -66,8 +66,10 @@ import check_inf_hygiene  # noqa: E402
 import check_provenance_and_scripts  # noqa: E402
 import check_pure_rust_invariants  # noqa: E402
 import check_zero_external_deps  # noqa: E402
+from source_pin_registry import RegistryError, load_registry  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+DXGK_LOGICAL_REL = "kernel-wddm/src/dxgk.rs"
 
 SECTION_NAMES = [
     "INF Hygiene",
@@ -130,7 +132,13 @@ def _safe_section(name: str, collector: Callable[[], Dict[str, object]]) -> Dict
 def collect_section_payloads(root: Optional[Path] = None) -> List[Dict[str, object]]:
     """Run every offline auditor in-process and build section payloads."""
     scan_root = Path(root) if root is not None else REPO_ROOT
-    dxgk = scan_root / "kernel-wddm" / "src" / "dxgk.rs"
+    try:
+        load_registry(scan_root).read_logical_source(scan_root, DXGK_LOGICAL_REL)
+    except (OSError, RegistryError) as exc:
+        detail = f"logical dxgk source unavailable: {exc}"
+        return [
+            make_section(name, False, detail) for name in SECTION_NAMES
+        ]
     inf = scan_root / "packaging" / "inf" / "nvdriver_wddm.inf"
     rmapi = scan_root / "src" / "nvidia" / "src" / "rmapi" / "mod.rs"
 
@@ -148,7 +156,7 @@ def collect_section_payloads(root: Optional[Path] = None) -> List[Dict[str, obje
     def arch_section() -> Dict[str, object]:
         arch = audit_arch_matrix.audit_arch_matrix(scan_root)
         wddm = audit_wddm_stubs.build_report(
-            dxgk_path=dxgk, inf_path=inf,
+            inf_path=inf,
             src_root=scan_root / "src" / "nvidia" / "src", repo_root=scan_root,
         )
         pci = wddm.get("pci", {})
@@ -172,11 +180,11 @@ def collect_section_payloads(root: Optional[Path] = None) -> List[Dict[str, obje
 
     def display_section() -> Dict[str, object]:
         wddm = audit_wddm_stubs.build_report(
-            dxgk_path=dxgk, inf_path=inf,
+            inf_path=inf,
             src_root=scan_root / "src" / "nvidia" / "src", repo_root=scan_root,
         )
         display = audit_display_ddis.build_report(
-            dxgk_path=dxgk, rmapi_path=rmapi, repo_root=scan_root
+            rmapi_path=rmapi, repo_root=scan_root
         )
         slots = display.get("slot_summary", {})
         callbacks = display.get("vsync_callbacks", {})
@@ -221,7 +229,7 @@ def collect_section_payloads(root: Optional[Path] = None) -> List[Dict[str, obje
     def cpl_section() -> Dict[str, object]:
         report = audit_cpl_abi.build_report(
             abi_dir=scan_root / "src" / "common" / "abi" / "src",
-            dxgk_path=dxgk, rmapi_path=rmapi,
+            rmapi_path=rmapi,
             cpl_dir=scan_root / "apps" / "nvdriver-cpl" / "src",
             repo_root=scan_root,
         )

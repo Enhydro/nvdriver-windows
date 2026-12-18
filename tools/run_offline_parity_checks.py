@@ -125,6 +125,11 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from source_pin_registry import RegistryError, load_registry  # noqa: E402
+
+DXGK_LOGICAL_REL = "kernel-wddm/src/dxgk.rs"
 PARITY_RUNNER_ENV = "NVDRIVER_OFFLINE_PARITY_RUNNER"
 # Opt-in for cascade tests that spawn a full nested parity/dashboard
 # run inside unittest discover (G6-6 timing split, DS-W2 J4 numbers:
@@ -341,6 +346,10 @@ def _check_inf_lint(root: Path) -> Dict[str, object]:
 
 def _check_wddm_audit(root: Path) -> Dict[str, object]:
     name = "wddm_stub_audit_pci_parity"
+    try:
+        load_registry(root).read_logical_source(root, DXGK_LOGICAL_REL)
+    except (OSError, RegistryError) as exc:
+        return _entry(name, False, f"logical dxgk source unavailable: {exc}", 2)
     try:
         proc = _run([sys.executable, str(root / "tools" / "audit_wddm_stubs.py"), "--json"], root)
     except (OSError, subprocess.TimeoutExpired) as exc:

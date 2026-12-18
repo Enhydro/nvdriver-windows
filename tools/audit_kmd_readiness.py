@@ -70,9 +70,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import audit_model_wiring  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
 
 CHECKLIST_REL = Path("docs/PARITY_CHECKLIST.md")
 DXGK_REL = Path("kernel-wddm/src/dxgk.rs")
+DXGK_LOGICAL_REL = DXGK_REL.as_posix()
 CORE_SRC = Path("src/nvidia/src")
 
 HANDLER_RE = re.compile(r"dxgk_ddi_[a-z0-9_]+")
@@ -303,7 +305,8 @@ def audit_kmd_readiness(root: Optional[Path] = None) -> Dict[str, object]:
     checklist_text = (base / CHECKLIST_REL).read_text(
         encoding="utf-8", errors="replace"
     )
-    dxgk_text = (base / DXGK_REL).read_text(encoding="utf-8", errors="replace")
+    registry = load_registry(base)
+    dxgk_text = registry.read_logical_source(base, DXGK_LOGICAL_REL)
     handler_lines = dxgk_handler_lines(dxgk_text)
     wiring = audit_model_wiring.audit_model_wiring(base)
     wiring_models = {

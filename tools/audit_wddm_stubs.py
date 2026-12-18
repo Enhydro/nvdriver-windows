@@ -52,9 +52,14 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DXGK = REPO_ROOT / "kernel-wddm" / "src" / "dxgk.rs"
+DEFAULT_DXGK_REL = "kernel-wddm/src/dxgk.rs"
+DEFAULT_DXGK = REPO_ROOT / DEFAULT_DXGK_REL
 DEFAULT_INF = REPO_ROOT / "packaging" / "inf" / "nvdriver_wddm.inf"
 DEFAULT_SRC_ROOT = REPO_ROOT / "src" / "nvidia" / "src"
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from source_pin_registry import load_registry  # noqa: E402
 
 CLASSIFICATIONS = ("trivial_noop", "not_supported", "logging_or_partial", "implemented")
 
@@ -445,14 +450,19 @@ def build_report(
     repo_root: Optional[Path] = None,
 ) -> Dict[str, object]:
     root = Path(repo_root) if repo_root is not None else REPO_ROOT
-    dxgk_path = Path(dxgk_path) if dxgk_path is not None else DEFAULT_DXGK
+    registry = load_registry(root)
+    if dxgk_path is None:
+        dxgk_display = DEFAULT_DXGK_REL
+        dxgk_text = registry.read_logical_source(root, DEFAULT_DXGK_REL)
+    else:
+        dxgk_path = Path(dxgk_path)
+        dxgk_display = _display_path(dxgk_path, root)
+        dxgk_text = dxgk_path.read_text(encoding="utf-8-sig", errors="replace")
     inf_path = Path(inf_path) if inf_path is not None else DEFAULT_INF
     src_root = Path(src_root) if src_root is not None else DEFAULT_SRC_ROOT
 
-    dxgk_text = dxgk_path.read_text(encoding="utf-8-sig", errors="replace")
     inf_text = inf_path.read_text(encoding="utf-8-sig", errors="replace")
 
-    dxgk_display = _display_path(dxgk_path, root)
     inf_display = _display_path(inf_path, root)
     handlers = extract_ddi_handlers(dxgk_text, source_name=dxgk_display)
     by_classification = {name: 0 for name in CLASSIFICATIONS}

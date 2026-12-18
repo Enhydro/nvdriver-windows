@@ -58,6 +58,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import audit_model_wiring  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
 
 KMD_SRC = Path("kernel-wddm/src")
 KLOG_RS = Path("kernel-wddm/src/klog.rs")
@@ -200,10 +201,10 @@ def classify_cadence(
     return "helper"
 
 
-def scan_file(root: Path, path: Path, noisy: Set[str]) -> Tuple[List[Dict[str, object]], List[Dict[str, object]]]:
-    """Return (all_sites, violations) for one kernel-wddm source file."""
-    rel = path.relative_to(root).as_posix()
-    raw = path.read_text(encoding="utf-8", errors="replace")
+def scan_text(
+    rel: str, raw: str, noisy: Set[str]
+) -> Tuple[List[Dict[str, object]], List[Dict[str, object]]]:
+    """Return (all_sites, violations) for one logical kernel-wddm source."""
     cleaned = audit_model_wiring.strip_comments_and_strings(raw)
     raw_lines = raw.splitlines()
     spans = audit_model_wiring.cfg_block_spans(cleaned)
@@ -263,6 +264,16 @@ def scan_file(root: Path, path: Path, noisy: Set[str]) -> Tuple[List[Dict[str, o
     return sites, violations
 
 
+def scan_file(
+    root: Path, path: Path, noisy: Set[str], raw: Optional[str] = None
+) -> Tuple[List[Dict[str, object]], List[Dict[str, object]]]:
+    """Return (all_sites, violations) for one kernel-wddm source file."""
+    rel = path.relative_to(root).as_posix()
+    if raw is None:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    return scan_text(rel, raw, noisy)
+
+
 def gap_key(v: Dict[str, object]) -> str:
     return "|".join(
         [
@@ -295,13 +306,23 @@ def audit_klog_budget(
     sites: List[Dict[str, object]] = []
     violations: List[Dict[str, object]] = []
     kmd_root = base / KMD_SRC
+    registry = load_registry(base)
     files_scanned = 0
     if kmd_root.is_dir():
         for path in sorted(kmd_root.rglob("*.rs")):
             if path.name == "tests.rs":
                 continue
+            rel = path.relative_to(base).as_posix()
+            if registry.is_portion(rel):
+                continue
             files_scanned += 1
-            file_sites, file_violations = scan_file(base, path, noisy)
+            entry = registry.entry_for(rel)
+            if entry is not None:
+                logical = registry.logical_for_path(rel)
+                raw = registry.read_logical_source(base, logical)
+                file_sites, file_violations = scan_text(logical, raw, noisy)
+            else:
+                file_sites, file_violations = scan_file(base, path, noisy)
             sites.extend(file_sites)
             violations.extend(file_violations)
     sites.sort(key=lambda s: (str(s["file"]), int(s["line"]), str(s["fn"])))
