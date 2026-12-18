@@ -5,10 +5,12 @@
 the §7-era `gpu/` and `gpu/display/` folder regrouping and all phase-name ->
 domain-owner renames (removed from scope; no production files moved). **STEP 2
 is blocked** until in-flight lanes compose and Orchestrator A sends the new
-base SHA. Shared source-pin registry work is implemented in its own commit
-(`docs/SOURCE_PIN_REGISTRY.md`) and awaits B acceptance before REFACTOR-2 or
-REFACTOR-4 moves pinned sources. Evidence tags: `[A]` static inventory/design
-only; no VM, GPU, or hardware claims.
+base SHA. Shared source-pin registry work is accepted by B at commit
+`c799db14` / tree `f437903f` (`docs/SOURCE_PIN_REGISTRY.md`); REFACTOR-2 and
+REFACTOR-4 may use it. R4 wires `gate5_review.rs` through the shared
+`source_pins` API, with the same needles and test names; R3 does not touch it.
+Evidence tags: `[A]` static inventory/design only; no VM, GPU, or hardware
+claims.
 
 **Base:** composition tip `28381753d95610c79b7c7a35ebb8548a69571873`
 (tree `542251cd49d9acd9e690ef9a1e525e5fa8a0cd59`). Worktree:
@@ -500,14 +502,15 @@ original-path facades.
 
 ## 8. STEP 2 execution order and per-commit proof (after composed base SHA)
 
-1. **Shared source-pin registry (implemented, awaiting B acceptance):**
+1. **Shared source-pin registry (accepted by B at `c799db14` / `f437903f`):**
    `tools/source_pin_registry.tsv`, `tools/source_pin_registry.py`, the Rust
    helper `src/nvidia/tests/support/source_pins.rs`, split-aware
    `audit_test_coverage_matrix` / `audit_model_wiring` / `audit_cpl_abi` /
-   `audit_display_ddis` reads, migration of non-R4-owned source-pin tests, and
-   API docs in `docs/SOURCE_PIN_REGISTRY.md` are in their own commit. R2/R4
-   STEP 2 must wait for B acceptance of that registry; R4 wires
-   `gate5_review.rs` through the same API (no separate scheme).
+   `audit_display_ddis` reads, migration of all pinned tests except
+   `gate5_review.rs`, and API docs in `docs/SOURCE_PIN_REGISTRY.md`.
+   REFACTOR-2/REFACTOR-4 may use the registry; R4 wires `gate5_review.rs`
+   through the shared `source_pins` API, with the same needles and test names;
+   R3 does not touch it (no separate scheme).
 2. **Move-only portion commits, one file at a time, narrowest owner first:**
    `wddm.rs` -> `wddm_args.rs` (ABI crate), then `vidmm_model.rs` ->
    `first_workload_model.rs` -> `channel_alloc_model.rs` ->
@@ -545,8 +548,10 @@ original-path facades.
 
 ## 9. Open items for B / A `[A]`
 
-1. **B acceptance of the shared source-pin registry commit** (tip reported
-   separately); required before REFACTOR-2 or REFACTOR-4 STEP 2.
+1. **Shared source-pin registry accepted** at `c799db14` / `f437903f`;
+   R4 wires `gate5_review.rs` through the shared `source_pins` API, with the
+   same needles and test names; R3 does not touch it (no production split
+   now).
 2. **STEP 2 base SHA** from Orchestrator A after in-flight lanes compose; then
    re-check worktree status and execute the file splits in §3 only.
 3. Confirm one final generated-doc regen is run after all refactor lanes land

@@ -1,8 +1,11 @@
 # Source-Pin Logical Source Registry [A]
 
-**Status:** implemented tooling (host-side only); accepted API for REFACTOR-2 and
-REFACTOR-4 source-pin resolution. No production source was moved by this
-change. Evidence: `[A]` static tooling/design; `[V]` host tests.
+**Status:** B accepted registry commit `c799db14` / tree `f437903f`.
+Implemented tooling (host-side only); no production source was moved.
+REFACTOR-2 and REFACTOR-4 may use this registry for split-aware source-pin
+resolution. R4 wires `src/nvidia/tests/gate5_review.rs` through the shared
+`source_pins` API, with the same needles and test names; R3 does not touch it.
+Evidence: `[A]` static tooling/design; `[V]` host tests.
 
 ## Problem
 
@@ -141,9 +144,9 @@ For files split into submodules (`display_wiring_pins/*`), submodules call
 `crate::source_pins::source("repo/relative/path")` because the module is
 declared on the test-crate root.
 
-All non-R4-owned `include_str!` source pins are migrated to this API in the
-same commit as the registry. `src/nvidia/tests/gate5_review.rs` is owned by
-REFACTOR-4 and is intentionally not edited here; R4 wires its pin sources via
+All `include_str!` source pins except `gate5_review.rs` are migrated to this
+API in the same commit as the registry. `src/nvidia/tests/gate5_review.rs` is
+intentionally not edited by R3; R4 wires its pin sources via
 `#[path = "support/source_pins.rs"] mod source_pins;` and
 `source_pins::source("...")` (no separate scheme), with the same needles and
 test names.
@@ -158,9 +161,9 @@ test names.
    `tests.rs` unless a pin intentionally targets test code. Update only this
    row, never the test needles.
 3. For any pin test not yet using the shared helper (currently only
-   `gate5_review.rs`, wired by R4), declare the shared module and switch the
-   source read as shown above. Keep every needle, assertion, test name, seed,
-   and ignored status unchanged.
+   `gate5_review.rs`, wired by R4; R3 does not touch it), declare the shared
+   module and switch the source read as shown above. Keep every needle,
+   assertion, test name, seed, and ignored status unchanged.
 4. Run `python3 tools/source_pin_registry.py --check --json`, every affected
    source-pin test, the parity tests, both fmt checks, clippy `-D warnings`,
    and workspace tests. The reproducibility proof is: base logical source text
@@ -169,9 +172,10 @@ test names.
 
 ## Preconditions and ownership
 
-- REFACTOR-2 and REFACTOR-4 must not move a pinned source until they have
-  added its portions to the registry and run `--check` clean; R4's
-  `gate5_review` wiring uses this API (no separate scheme).
+- REFACTOR-2 and REFACTOR-4 may use this registry (B acceptance) but must not
+  move a pinned source until they have added its portions to the registry and
+  run `--check` clean; R4 wires `gate5_review.rs` via `source_pins`; R3 does
+  not touch it (no separate scheme).
 - REFACTOR-1's `dxgk` invariance checker stays separate; it may also consume
   this registry entry for `kernel-wddm/src/dxgk.rs` if desired.
 - Generated docs are still regenerated only through their generators in ONE
