@@ -161,6 +161,34 @@ class SyntheticTreeTests(unittest.TestCase):
         report = audit_rust_crate_hygiene(self.root)
         self.assertTrue(report["ok"], report["violations"])
 
+    def test_tests_directory_chunks_alloc_usage_passes(self) -> None:
+        for rel in (
+            "src/nvidia/src/gpu/vram_vaspace_model/tests/segment_allocator.rs",
+            "src/nvidia/src/gpu/vrr_range_model/tests/range.rs",
+        ):
+            write(
+                self.root,
+                rel,
+                "extern crate alloc;\nuse alloc::vec;\n"
+                "fn t() { let _ = vec![1u8]; }\n",
+            )
+        report = audit_rust_crate_hygiene(self.root)
+        self.assertTrue(report["ok"], report["violations"])
+
+    def test_production_file_with_alloc_usage_fails(self) -> None:
+        rel = "src/nvidia/src/gpu/vram_vaspace_model/production_alloc.rs"
+        write(
+            self.root,
+            rel,
+            "extern crate alloc;\nuse alloc::vec;\n"
+            "fn t() { let _ = vec![1u8]; }\n",
+        )
+        report = audit_rust_crate_hygiene(self.root)
+        self.assertFalse(report["ok"])
+        alloc = [v for v in report["violations"] if v["kind"] == "alloc_usage"]
+        self.assertEqual([v["file"] for v in alloc], [rel, rel])
+        self.assertEqual([v["line"] for v in alloc], [1, 2])
+
     def test_forbidden_external_cargo_dep_fails(self) -> None:
         write(
             self.root,

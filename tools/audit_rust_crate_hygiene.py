@@ -9,8 +9,9 @@ pure-Rust driver crates and the two user-mode manifests:
   ``src/**`` trees have zero non-test ``std::`` paths, zero
   ``extern crate alloc`` / ``alloc::`` usage, and zero ``unsafe``
   outside ``#[cfg(test)]`` code (``unsafe`` in comments/strings does
-  not count; ``tests.rs`` companion files are test-only by
-  construction and are scanned as test code).
+  not count; ``tests.rs`` companion files and ``tests/*.rs`` chunks
+  under the crate ``src`` tree are test-only by construction and are
+  scanned as test code).
 - ``kernel-wddm/src/lib.rs`` keeps ``#![no_std]``, and the whole
   ``kernel-wddm/src/**`` tree has zero ``extern crate alloc`` /
   ``extern crate std`` and zero ``std::`` paths outside
@@ -95,10 +96,11 @@ def scan_rust_file(
 ) -> List[Dict[str, object]]:
     """Flag std/alloc/unsafe hits outside #[cfg(test)] code in one file."""
     rel = path.relative_to(root).as_posix()
+    rel_parts = path.relative_to(root).parts
     if raw is None:
         raw = path.read_text(encoding="utf-8", errors="replace")
-    if path.name == "tests.rs":
-        return []  # test-only by construction (included #[cfg(test)])
+    if path.name == "tests.rs" or "tests" in rel_parts[:-1]:
+        return []  # test-only by construction (included #[cfg(test)] / tests/ chunk)
     cleaned = audit_model_wiring.strip_comments_and_strings(raw)
     spans = audit_model_wiring.cfg_block_spans(cleaned)
     raw_lines = raw.splitlines()
