@@ -196,6 +196,13 @@ class RealRepoTests(unittest.TestCase):
         self.assertTrue(report["audits"]["stack"]["ok"])
         self.assertTrue(report["audits"]["panic"]["ok"])
 
+    def test_real_five_head_head_matches_worktree_audits(self) -> None:
+        rc_w, report_w = run(ROOT, "HEAD", "WORKTREE")
+        rc_h, report_h = run(ROOT, "HEAD", "HEAD")
+        self.assertEqual(rc_w, 0, report_w["failures"])
+        self.assertEqual(rc_h, 0, report_h["failures"])
+        self.assertEqual(report_h["audits"], report_w["audits"])
+
 
 if __name__ == "__main__":
     unittest.main()

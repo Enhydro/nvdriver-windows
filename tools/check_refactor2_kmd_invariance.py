@@ -541,6 +541,16 @@ def _materialize_audit_root(repo: Path, rev: str) -> Path:
         dest = tmp / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(text, encoding="utf-8")
+    # Portions in the audited revision resolve through the source-pin registry;
+    # without it the materialized audit root scans portion files separately.
+    try:
+        registry_text = _read_text(repo, rev, "tools/source_pin_registry.tsv")
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        dest = tmp / "tools" / "source_pin_registry.tsv"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(registry_text, encoding="utf-8")
     return tmp
 
 

@@ -21,7 +21,7 @@ kernel-wddm/src/gsp_session/ampere.rs	kernel-wddm/src/gsp_session/ampere.rs
 kernel-wddm/src/gsp_session/ampere_s2_dispatch.rs	kernel-wddm/src/gsp_session/ampere_s2_dispatch.rs
 kernel-wddm/src/gsp_session/ampere_s2_steps.rs	kernel-wddm/src/gsp_session/ampere_s2_steps.rs
 kernel-wddm/src/gsp_session/ampere_s2_teardown.rs	kernel-wddm/src/gsp_session/ampere_s2_teardown.rs
-kernel-wddm/src/hw_exec.rs	kernel-wddm/src/hw_exec.rs
+kernel-wddm/src/hw_exec.rs	kernel-wddm/src/hw_exec.rs	kernel-wddm/src/hw_exec/layout.rs,kernel-wddm/src/hw_exec/types.rs,kernel-wddm/src/hw_exec/mmu.rs,kernel-wddm/src/hw_exec/readback.rs,kernel-wddm/src/hw_exec/gr_global.rs,kernel-wddm/src/hw_exec/gr_promote.rs,kernel-wddm/src/hw_exec/siblings_alloc.rs,kernel-wddm/src/hw_exec/siblings_ring.rs,kernel-wddm/src/hw_exec/channel_live.rs,kernel-wddm/src/hw_exec/vaspace_bind.rs,kernel-wddm/src/hw_exec/submit.rs,kernel-wddm/src/hw_exec/submit_async.rs,kernel-wddm/src/hw_exec/submit_d3d.rs,kernel-wddm/src/hw_exec/destroy.rs,kernel-wddm/src/hw_exec/manager.rs
 kernel-wddm/src/pci.rs	kernel-wddm/src/pci.rs
 kernel-wddm/src/permit_io.rs	kernel-wddm/src/permit_io.rs
 kernel-wddm/src/vblank_chain.rs	kernel-wddm/src/vblank_chain.rs

@@ -37,23 +37,44 @@ def write_registry(root: Path, rows: list[str]) -> None:
 
 
 class RealRepoIdentityTests(unittest.TestCase):
-    def test_r2_logical_sources_equal_files_and_admin_split_row(self):
+    def test_r2_logical_sources_equal_files_and_split_rows(self):
         registry = load_registry(ROOT)
-        admin_portions = (
-            "kernel-wddm/src/admin.rs",
-            "kernel-wddm/src/admin/state.rs",
-            "kernel-wddm/src/admin/device_lifecycle.rs",
-            "kernel-wddm/src/admin/irp.rs",
-            "kernel-wddm/src/admin/device_control.rs",
-            "kernel-wddm/src/admin/nvos54.rs",
-        )
+        split_rows = {
+            "kernel-wddm/src/admin.rs": (
+                "kernel-wddm/src/admin.rs",
+                "kernel-wddm/src/admin/state.rs",
+                "kernel-wddm/src/admin/device_lifecycle.rs",
+                "kernel-wddm/src/admin/irp.rs",
+                "kernel-wddm/src/admin/device_control.rs",
+                "kernel-wddm/src/admin/nvos54.rs",
+            ),
+            "kernel-wddm/src/hw_exec.rs": (
+                "kernel-wddm/src/hw_exec.rs",
+                "kernel-wddm/src/hw_exec/layout.rs",
+                "kernel-wddm/src/hw_exec/types.rs",
+                "kernel-wddm/src/hw_exec/mmu.rs",
+                "kernel-wddm/src/hw_exec/readback.rs",
+                "kernel-wddm/src/hw_exec/gr_global.rs",
+                "kernel-wddm/src/hw_exec/gr_promote.rs",
+                "kernel-wddm/src/hw_exec/siblings_alloc.rs",
+                "kernel-wddm/src/hw_exec/siblings_ring.rs",
+                "kernel-wddm/src/hw_exec/channel_live.rs",
+                "kernel-wddm/src/hw_exec/vaspace_bind.rs",
+                "kernel-wddm/src/hw_exec/submit.rs",
+                "kernel-wddm/src/hw_exec/submit_async.rs",
+                "kernel-wddm/src/hw_exec/submit_d3d.rs",
+                "kernel-wddm/src/hw_exec/destroy.rs",
+                "kernel-wddm/src/hw_exec/manager.rs",
+            ),
+        }
         for rel in sorted(R2_LOGICAL_SOURCES):
             with self.subTest(rel=rel):
-                if rel == "kernel-wddm/src/admin.rs":
-                    self.assertEqual(registry.paths_for(rel), admin_portions)
+                expected = split_rows.get(rel)
+                if expected is not None:
+                    self.assertEqual(registry.paths_for(rel), expected)
                     parts = [
                         (ROOT / part).read_text(encoding="utf-8")
-                        for part in admin_portions
+                        for part in expected
                     ]
                     joined = "".join(
                         part if idx == 0 or parts[idx - 1].endswith("\n")
