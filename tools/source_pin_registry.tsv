@@ -1,0 +1,61 @@
+# Source-pin logical source registry (REFACTOR-3) [A]
+# Format: logical_path<TAB>facade_path<TAB>portions
+# portions: comma-separated repo-relative files appended after the facade in order.
+# Empty/missing third column means the logical source is the single facade file.
+# When splitting a facade, add its production portions here; never edit pin needles.
+docs/MST_TOPOLOGY_MODEL.md	docs/MST_TOPOLOGY_MODEL.md
+kernel-wddm/src/admin.rs	kernel-wddm/src/admin.rs
+kernel-wddm/src/display_state.rs	kernel-wddm/src/display_state.rs
+kernel-wddm/src/dxgk.rs	kernel-wddm/src/dxgk.rs
+kernel-wddm/src/dxgk/display_hooks.rs	kernel-wddm/src/dxgk/display_hooks.rs
+kernel-wddm/src/dxgk/kmdod.rs	kernel-wddm/src/dxgk/kmdod.rs
+kernel-wddm/src/dxgk/kmdod/present_gate.rs	kernel-wddm/src/dxgk/kmdod/present_gate.rs
+kernel-wddm/src/dxgk/kmdod/vidpn.rs	kernel-wddm/src/dxgk/kmdod/vidpn.rs
+kernel-wddm/src/dxgk/notifier_bind.rs	kernel-wddm/src/dxgk/notifier_bind.rs
+kernel-wddm/src/dxgk/paging_counters.rs	kernel-wddm/src/dxgk/paging_counters.rs
+kernel-wddm/src/dxgk/perf_availability.rs	kernel-wddm/src/dxgk/perf_availability.rs
+kernel-wddm/src/dxgk/power_log.rs	kernel-wddm/src/dxgk/power_log.rs
+kernel-wddm/src/flip_program.rs	kernel-wddm/src/flip_program.rs
+kernel-wddm/src/gsp_session.rs	kernel-wddm/src/gsp_session.rs
+kernel-wddm/src/gsp_session/ampere.rs	kernel-wddm/src/gsp_session/ampere.rs
+kernel-wddm/src/gsp_session/ampere_s2_dispatch.rs	kernel-wddm/src/gsp_session/ampere_s2_dispatch.rs
+kernel-wddm/src/gsp_session/ampere_s2_steps.rs	kernel-wddm/src/gsp_session/ampere_s2_steps.rs
+kernel-wddm/src/gsp_session/ampere_s2_teardown.rs	kernel-wddm/src/gsp_session/ampere_s2_teardown.rs
+kernel-wddm/src/hw_exec.rs	kernel-wddm/src/hw_exec.rs
+kernel-wddm/src/pci.rs	kernel-wddm/src/pci.rs
+kernel-wddm/src/permit_io.rs	kernel-wddm/src/permit_io.rs
+kernel-wddm/src/vblank_chain.rs	kernel-wddm/src/vblank_chain.rs
+src/common/abi/src/escape_params.rs	src/common/abi/src/escape_params.rs
+src/common/abi/src/wddm.rs	src/common/abi/src/wddm.rs
+src/common/abi/src/wddm_args.rs	src/common/abi/src/wddm_args.rs
+src/nvidia/src/gpu/channel_alloc_model.rs	src/nvidia/src/gpu/channel_alloc_model.rs
+src/nvidia/src/gpu/display/edid.rs	src/nvidia/src/gpu/display/edid.rs
+src/nvidia/src/gpu/display/first_modeset_model.rs	src/nvidia/src/gpu/display/first_modeset_model.rs
+src/nvidia/src/gpu/display/flip_chain_model.rs	src/nvidia/src/gpu/display/flip_chain_model.rs
+src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs	src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs
+src/nvidia/src/gpu/display/hdcp.rs	src/nvidia/src/gpu/display/hdcp.rs
+src/nvidia/src/gpu/display/hdr_static_model.rs	src/nvidia/src/gpu/display/hdr_static_model.rs
+src/nvidia/src/gpu/display/modeset_matrix_model.rs	src/nvidia/src/gpu/display/modeset_matrix_model.rs
+src/nvidia/src/gpu/display/mst_topology_model.rs	src/nvidia/src/gpu/display/mst_topology_model.rs
+src/nvidia/src/gpu/display/present_model.rs	src/nvidia/src/gpu/display/present_model.rs
+src/nvidia/src/gpu/display/scaler_model.rs	src/nvidia/src/gpu/display/scaler_model.rs
+src/nvidia/src/gpu/display/scanout_presenter.rs	src/nvidia/src/gpu/display/scanout_presenter.rs
+src/nvidia/src/gpu/display/scanout_register_model/mod.rs	src/nvidia/src/gpu/display/scanout_register_model/mod.rs
+src/nvidia/src/gpu/display/vrr_range_model.rs	src/nvidia/src/gpu/display/vrr_range_model.rs
+src/nvidia/src/gpu/first_workload_model.rs	src/nvidia/src/gpu/first_workload_model.rs
+src/nvidia/src/gpu/pcie_aspm_aer.rs	src/nvidia/src/gpu/pcie_aspm_aer.rs
+src/nvidia/src/gpu/pcie_aspm_aer/aer.rs	src/nvidia/src/gpu/pcie_aspm_aer/aer.rs
+src/nvidia/src/gpu/pcie_aspm_aer/aspm.rs	src/nvidia/src/gpu/pcie_aspm_aer/aspm.rs
+src/nvidia/src/gpu/power_lifecycle_model.rs	src/nvidia/src/gpu/power_lifecycle_model.rs
+src/nvidia/src/gpu/telemetry_snapshot_codec/snapshot_payload.rs	src/nvidia/src/gpu/telemetry_snapshot_codec/snapshot_payload.rs
+src/nvidia/src/gpu/vidmm_model.rs	src/nvidia/src/gpu/vidmm_model.rs
+src/nvidia/src/gpu/vram_vaspace_model/tests.rs	src/nvidia/src/gpu/vram_vaspace_model/tests.rs
+src/nvidia/src/optin_state.rs	src/nvidia/src/optin_state.rs
+src/nvidia/src/rmapi/controls.rs	src/nvidia/src/rmapi/controls.rs
+src/nvidia/src/rmapi/mod.rs	src/nvidia/src/rmapi/mod.rs
+src/nvidia/tests/fuzz_coverage_closers.rs	src/nvidia/tests/fuzz_coverage_closers.rs
+src/nvidia/tests/fuzz_models.rs	src/nvidia/tests/fuzz_models.rs
+src/nvidia/tests/gate5_review.rs	src/nvidia/tests/gate5_review.rs
+tools/audit_gate1_rm_controls.py	tools/audit_gate1_rm_controls.py
+umd/nvdriver-umd/src/refexec.rs	umd/nvdriver-umd/src/refexec.rs
+umd/nvdriver-umd/tests/fuzz_cmdstream.rs	umd/nvdriver-umd/tests/fuzz_cmdstream.rs

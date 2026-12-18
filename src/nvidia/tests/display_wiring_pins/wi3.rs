@@ -5,7 +5,7 @@ use super::common::*;
 
 #[test]
 fn wi3_hdr_store_is_whole_struct_deny_all_and_caps_neutral() {
-    let state = normalized_code(DISPLAY_STATE_RS);
+    let state = normalized_code(display_state_rs());
     assert!(
         state.contains("decode_edid_hdr_info_or_none(&src[..extent])"),
         "store must decode the validated retained snapshot via the fail-closed helper"
@@ -19,13 +19,14 @@ fn wi3_hdr_store_is_whole_struct_deny_all_and_caps_neutral() {
         "reset must clear HDR facts to NONE"
     );
     assert!(
-        normalized_code(include_str!("../../src/gpu/display/hdr_static_model.rs")).contains(
-            "pubfnhdr10_output_allowed(sink:&SinkHdrInfo,bits_per_color:BitsPerColor)->bool"
-        ),
+        normalized_code(crate::source_pins::source(
+            "src/nvidia/src/gpu/display/hdr_static_model.rs"
+        ))
+        .contains("pubfnhdr10_output_allowed(sink:&SinkHdrInfo,bits_per_color:BitsPerColor)->bool"),
         "pure hdr10_output_allowed helper lives in hdr_static_model"
     );
     // Store slice leaves the WI-0 colorimetry refusal and caps untouched.
-    let col = body_with_tags(DXGK_RS, "fn dxgk_ddi_set_target_adjusted_colorimetry(");
+    let col = body_with_tags(dxgk_rs(), "fn dxgk_ddi_set_target_adjusted_colorimetry(");
     assert!(col.contains("NtStatus::NOT_SUPPORTED.raw()"));
     assert!(!col.contains("NtStatus::SUCCESS"));
 }

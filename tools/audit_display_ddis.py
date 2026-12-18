@@ -43,8 +43,14 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DXGK = REPO_ROOT / "kernel-wddm" / "src" / "dxgk.rs"
-DEFAULT_RMAPI = REPO_ROOT / "src" / "nvidia" / "src" / "rmapi" / "mod.rs"
+DEFAULT_DXGK_REL = "kernel-wddm/src/dxgk.rs"
+DEFAULT_RMAPI_REL = "src/nvidia/src/rmapi/mod.rs"
+DEFAULT_DXGK = REPO_ROOT / DEFAULT_DXGK_REL
+DEFAULT_RMAPI = REPO_ROOT / DEFAULT_RMAPI_REL
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from source_pin_registry import load_registry  # noqa: E402
 
 DISPLAY_SLOT_KEYWORDS = (
     "vid_pn",
@@ -411,13 +417,21 @@ def build_report(
     repo_root: Optional[Path] = None,
 ) -> Dict[str, object]:
     root = Path(repo_root) if repo_root is not None else REPO_ROOT
-    dxgk_path = Path(dxgk_path) if dxgk_path is not None else DEFAULT_DXGK
-    rmapi_path = Path(rmapi_path) if rmapi_path is not None else DEFAULT_RMAPI
-    dxgk_display = _display_path(dxgk_path, root)
-    rmapi_display = _display_path(rmapi_path, root)
-
-    dxgk_text = dxgk_path.read_text(encoding="utf-8-sig", errors="replace")
-    rmapi_text = rmapi_path.read_text(encoding="utf-8-sig", errors="replace")
+    registry = load_registry(root)
+    if dxgk_path is None:
+        dxgk_display = DEFAULT_DXGK_REL
+        dxgk_text = registry.read_logical_source(root, DEFAULT_DXGK_REL)
+    else:
+        dxgk_path = Path(dxgk_path)
+        dxgk_display = _display_path(dxgk_path, root)
+        dxgk_text = dxgk_path.read_text(encoding="utf-8-sig", errors="replace")
+    if rmapi_path is None:
+        rmapi_display = DEFAULT_RMAPI_REL
+        rmapi_text = registry.read_logical_source(root, DEFAULT_RMAPI_REL)
+    else:
+        rmapi_path = Path(rmapi_path)
+        rmapi_display = _display_path(rmapi_path, root)
+        rmapi_text = rmapi_path.read_text(encoding="utf-8-sig", errors="replace")
 
     slots = extract_slots(dxgk_text, source_name=dxgk_display)
     occurrences = extract_occurrences_from_text(dxgk_text, dxgk_display)

@@ -9,6 +9,9 @@
 //! G5-5 54ba592 (461fd35/75e564b), Pi-K2 2ade6a3 (main 1582280).
 //! Evidence: `[A]` static + `[V]` counterexample; no VM/H.
 
+#[path = "support/source_pins.rs"]
+mod source_pins;
+
 use nv_win_core::gpu::display::evo_notifier::NotifierClass;
 use nv_win_core::gpu::display::flip_chain_model::{
     CompletionKind, FlipChain, FlipChainBatch, FlipChainError, FlipChainOutcome,
@@ -319,7 +322,7 @@ fn synthetic_latch_must_not_complete_a_flip() {
 /// to the flip chain. This is the code-level companion to ADV-2.
 #[test]
 fn kernel_proven_address_comes_from_the_flip_chain_head() {
-    let src = include_str!("../../../kernel-wddm/src/vblank_chain.rs");
+    let src = source_pins::source("kernel-wddm/src/vblank_chain.rs");
     assert!(
         src.contains("next_latch_address()"),
         "vblank_chain must prove the queued flip-chain head address"
@@ -352,7 +355,7 @@ fn retrace_for_the_latest_address_must_not_complete_the_queued_head() {
 /// construction uses the documented constant, never a literal `true`.
 #[test]
 fn kernel_vsync_boundary_is_the_documented_constant() {
-    let src = include_str!("../../../kernel-wddm/src/vblank_chain.rs");
+    let src = source_pins::source("kernel-wddm/src/vblank_chain.rs");
     assert!(src.contains("vsync_boundary: CRTC_VSYNC_IS_BOUNDARY"));
     assert!(!src.contains("vsync_boundary: true"));
 }

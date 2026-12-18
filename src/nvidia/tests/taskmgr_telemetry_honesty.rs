@@ -3,6 +3,9 @@
 //! These tests compare the pure shared telemetry model with the current KMD source. They do not
 //! execute the KMD, call RM, or inspect a device.
 
+#[path = "support/source_pins.rs"]
+mod source_pins;
+
 use nv_win_core::gpu::chip_arch::ArchFamily;
 use nv_win_core::gpu::ecc_report::EccReport;
 use nv_win_core::gpu::nvml_policy_model::{
@@ -11,11 +14,21 @@ use nv_win_core::gpu::nvml_policy_model::{
 use nv_win_core::gpu::telemetry::{to_adapter_perfdata, GpuTelemetrySnapshot};
 use nv_win_core::gpu::telemetry_snapshot_codec::TelemetrySnapshotPayload;
 
-const DXGK: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
-const DXGK_PERF_AVAIL: &str = include_str!("../../../kernel-wddm/src/dxgk/perf_availability.rs");
-const ADMIN: &str = include_str!("../../../kernel-wddm/src/admin.rs");
-const ESCAPE_PARAMS: &str = include_str!("../../../src/common/abi/src/escape_params.rs");
-const CONTROLS: &str = include_str!("../../../src/nvidia/src/rmapi/controls.rs");
+fn dxgk() -> &'static str {
+    source_pins::source("kernel-wddm/src/dxgk.rs")
+}
+fn dxgk_perf_avail() -> &'static str {
+    source_pins::source("kernel-wddm/src/dxgk/perf_availability.rs")
+}
+fn admin() -> &'static str {
+    source_pins::source("kernel-wddm/src/admin.rs")
+}
+fn escape_params() -> &'static str {
+    source_pins::source("src/common/abi/src/escape_params.rs")
+}
+fn controls() -> &'static str {
+    source_pins::source("src/nvidia/src/rmapi/controls.rs")
+}
 
 fn source_section<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
     let start_at = source.find(start).unwrap_or(source.len());
@@ -40,7 +53,7 @@ fn live_or_unavailable_source(expression: &str, live_inputs: &[&str]) -> bool {
 
 fn adapter_perfdata_arm() -> &'static str {
     source_section(
-        DXGK,
+        dxgk(),
         "Some(QueryAdapterInfoType::AdapterPerfData) => {",
         "Some(QueryAdapterInfoType::AdapterPerfDataCaps) => {",
     )
@@ -216,7 +229,7 @@ fn kmd_escape_refuses_clk_get_info_without_fabricated_table() {
     // before any marshaling/write (caller buffer untouched), and carry
     // no hard-coded clock-domain table.
     let escape = source_section(
-        DXGK,
+        dxgk(),
         "unsafe extern \"system\" fn dxgk_ddi_escape(",
         "unsafe extern \"system\" fn dxgk_ddi_interrupt_routine(",
     );
@@ -250,7 +263,7 @@ fn admin_refuses_clk_get_info_without_fabricated_domain_table() {
     // route must refuse pointer-bearing CLK_GET_INFO before copying user
     // params (caller buffer untouched, no fabricated kHz table).
     let handler = source_section(
-        ADMIN,
+        admin(),
         "unsafe fn handle_admin_rm_control_nvos54(",
         "unsafe fn handle_admin_device_control(",
     );
@@ -283,16 +296,16 @@ fn admin_refuses_clk_get_info_without_fabricated_domain_table() {
         );
     }
     assert!(
-        !ESCAPE_PARAMS.contains("clk_freq_khz_for_domain"),
+        !escape_params().contains("clk_freq_khz_for_domain"),
         "fabricated CLK domain helper survived in escape_params"
     );
     assert!(
-        !ESCAPE_PARAMS.contains("write_clk_entry_freqs"),
+        !escape_params().contains("write_clk_entry_freqs"),
         "fabricated CLK entry writer survived in escape_params"
     );
     for fabricated in ["14_000_000", "2_407_000", "1_500_000"] {
         assert!(
-            !ESCAPE_PARAMS.contains(fabricated),
+            !escape_params().contains(fabricated),
             "fabricated CLK constant survived in escape_params: {fabricated}"
         );
     }
@@ -304,7 +317,7 @@ fn local_dispatcher_handle_clk_info_refuses_without_fabricated_constants() {
     // local dispatcher has no live clock source and must return
     // NOT_SUPPORTED without writing per-PCI-ID kHz values or an empty-list OK.
     let handler = source_section(
-        CONTROLS,
+        controls(),
         "fn handle_clk_info(",
         "#[inline(never)]\nfn handle_pmgr_power(",
     );
@@ -331,7 +344,7 @@ fn local_dispatcher_handle_clk_info_refuses_without_fabricated_constants() {
 #[test]
 fn node_runtime_fields_remain_zero_until_scheduler_accounting_exists() {
     let node = source_section(
-        DXGK,
+        dxgk(),
         "Some(QueryAdapterInfoType::NodePerfData) => {",
         "Some(QueryAdapterInfoType::AdapterPerfData) => {",
     );
@@ -360,7 +373,7 @@ fn kmd_adapter_perfdata_uses_policy_only_through_builder_and_marks_unavailable()
     }
     assert!(arm.contains("perf_availability::record_adapter_perf_availability(temp_deci_c, &perf)"));
     let helper = source_section(
-        DXGK_PERF_AVAIL,
+        dxgk_perf_avail(),
         "pub(super) fn record_adapter_perf_availability(",
         "\n}\n",
     );
@@ -397,7 +410,7 @@ fn adapter_memory_frequency_fields_are_live_rm_samples_or_unavailable() {
 #[test]
 fn adapter_perfdata_caps_are_hardware_derived_or_unavailable() {
     let caps = source_section(
-        DXGK,
+        dxgk(),
         "Some(QueryAdapterInfoType::AdapterPerfDataCaps) => {",
         "Some(QueryAdapterInfoType::GpuVersion) => {",
     );
@@ -411,7 +424,7 @@ fn adapter_perfdata_caps_are_hardware_derived_or_unavailable() {
 #[test]
 fn node_frequency_fields_are_live_rm_samples_or_unavailable() {
     let node = source_section(
-        DXGK,
+        dxgk(),
         "Some(QueryAdapterInfoType::NodePerfData) => {",
         "Some(QueryAdapterInfoType::AdapterPerfData) => {",
     );
@@ -425,14 +438,14 @@ fn node_frequency_fields_are_live_rm_samples_or_unavailable() {
     assert!(node.contains("node.frequency_hz.unwrap_or(0)"));
     assert!(node.contains("perf_availability::record_node_perf_availability(&node)"));
     let helper = source_section(
-        DXGK_PERF_AVAIL,
+        dxgk_perf_avail(),
         "pub(super) fn record_node_perf_availability(",
         "/// T3 availability markers",
     );
     assert!(helper.contains("b\"KdNodeNF\""));
     assert!(helper.contains("record_perf_availability("));
     let shared = source_section(
-        DXGK_PERF_AVAIL,
+        dxgk_perf_avail(),
         "fn record_perf_availability(",
         "/// T2 availability marker",
     );

@@ -106,11 +106,13 @@ fn wi6_invalid_target_error() {
 fn wi6_viewport_store_source_pins() {
     // Store + source pins: field exists, plan cleared on start/gen bump,
     // planner call is pure integer math, no scaler tap/register constants.
-    let state = normalized_code(DISPLAY_STATE_RS);
+    let state = normalized_code(display_state_rs());
     assert!(state.contains("pubviewport_plan:Option<ViewportPlan>"));
     assert!(state.contains("plan_scaling_viewport(scaling,source,target)"));
     assert!(state.contains("self.viewport_plan=None;"));
-    let scaler = normalized_code(include_str!("../../src/gpu/display/scaler_model.rs"));
+    let scaler = normalized_code(crate::source_pins::source(
+        "src/nvidia/src/gpu/display/scaler_model.rs",
+    ));
     assert!(scaler.contains("ScaleMode::Integer=>"));
     // Existing scaler model math untouched; no new tap/MMIO constants in KMD.
     assert!(!state.contains("MMIO"));

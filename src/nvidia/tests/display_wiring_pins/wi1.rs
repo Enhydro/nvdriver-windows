@@ -6,14 +6,16 @@ use super::common::*;
 #[test]
 fn wi1_retention_is_three_block_fail_closed() {
     // Retention shape: 384-byte / 3-block cap (OPEN-Q1 starting bound).
-    let state_code = normalized_code(DISPLAY_STATE_RS);
+    let state_code = normalized_code(display_state_rs());
     assert!(state_code.contains("RETAINED_EDID_BYTES:usize=384"));
     assert!(state_code.contains("MAX_RETAINED_EDID_BLOCKS:u8="));
     assert!(
         state_code.contains("copy_validated_edid(bytes,out)"),
         "retention must validate/copy through the core fail-closed helper"
     );
-    let edid_code = normalized_code(include_str!("../../src/gpu/display/edid.rs"));
+    let edid_code = normalized_code(crate::source_pins::source(
+        "src/nvidia/src/gpu/display/edid.rs",
+    ));
     assert!(edid_code.contains("validated_blocks_for_extent(src)?"));
     assert!(edid_code.contains("Err(EdidError::TooManyBlocks"));
     assert!(
@@ -27,10 +29,13 @@ fn wi1_qdd_serves_retained_edid_bounds_checked() {
     // QDD serving: retained snapshot under state_lock, bounds-checked get,
     // synthetic fallback preserved only when retention has no source.
     let serve = normalized_code(handler_body(
-        DISPLAY_HOOKS_RS,
+        display_hooks_rs(),
         "fn serve_device_descriptor(",
     ));
-    let copy_helper = normalized_code(handler_body(DISPLAY_HOOKS_RS, "fn copy_descriptor_slice("));
+    let copy_helper = normalized_code(handler_body(
+        display_hooks_rs(),
+        "fn copy_descriptor_slice(",
+    ));
     assert!(
         serve.contains("lock_raise_to_dpc()"),
         "descriptor snapshot/copy must run under state_lock"
@@ -50,7 +55,7 @@ fn wi1_qdd_serves_retained_edid_bounds_checked() {
     assert!(serve.contains("validate_edid_block(&ctx.display.edid_block0)"));
     assert!(serve.contains("ctx.display.read_edid(off,out)"));
     let qdd = normalized_code(handler_body(
-        DXGK_RS,
+        dxgk_rs(),
         "fn dxgk_ddi_query_device_descriptor(",
     ));
     assert!(
@@ -62,13 +67,13 @@ fn wi1_qdd_serves_retained_edid_bounds_checked() {
 
 #[test]
 fn wi1_c4_gsp_cache_source_pins() {
-    let gsp = normalized_code(include_str!("../../../../kernel-wddm/src/gsp_session.rs"));
+    let gsp = normalized_code(crate::source_pins::source("kernel-wddm/src/gsp_session.rs"));
     assert!(
         gsp.contains("pubedid:[u8;crate::display_state::RETAINED_EDID_BYTES]"),
         "GSP EDID cache must widen to the retained 384-byte extent"
     );
-    let ampere = normalized_code(include_str!(
-        "../../../../kernel-wddm/src/gsp_session/ampere.rs"
+    let ampere = normalized_code(crate::source_pins::source(
+        "kernel-wddm/src/gsp_session/ampere.rs",
     ));
     assert!(
         ampere.contains("copy_validated_edid(src,&mutcandidate)"),

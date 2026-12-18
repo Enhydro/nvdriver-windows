@@ -5,7 +5,7 @@ use super::common::*;
 
 #[test]
 fn wi0_gamma_refuses_honestly() {
-    let gamma_code = body_with_tags(DXGK_RS, "fn dxgk_ddi_set_target_gamma(");
+    let gamma_code = body_with_tags(dxgk_rs(), "fn dxgk_ddi_set_target_gamma(");
     assert!(
         gamma_code.contains("b\"KdNoGam\""),
         "gamma refusal counter missing"
@@ -37,7 +37,7 @@ fn wi0_gamma_refuses_honestly() {
 
 #[test]
 fn wi0_colorimetry_refuses_honestly() {
-    let col_code = body_with_tags(DXGK_RS, "fn dxgk_ddi_set_target_adjusted_colorimetry(");
+    let col_code = body_with_tags(dxgk_rs(), "fn dxgk_ddi_set_target_adjusted_colorimetry(");
     assert!(
         col_code.contains("b\"KdNoCol\""),
         "colorimetry refusal counter missing"
@@ -71,7 +71,7 @@ fn wi0_colorimetry_refuses_honestly() {
 fn wi0_out_of_scope_neighbors_unchanged() {
     // Neighbor seats explicitly out of WI-0 scope remain untouched bodies.
     let analog = normalized_code(handler_body(
-        DXGK_RS,
+        dxgk_rs(),
         "fn dxgk_ddi_set_target_analog_copy_protection(",
     ));
     assert!(
@@ -79,7 +79,7 @@ fn wi0_out_of_scope_neighbors_unchanged() {
         "analog copy protection seat is excluded from WI-0 (CONTENT OPEN-1/2)"
     );
     let content_type = normalized_code(handler_body(
-        DXGK_RS,
+        dxgk_rs(),
         "fn dxgk_ddi_set_target_content_type(",
     ));
     assert!(

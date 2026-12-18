@@ -4,6 +4,9 @@
 //! legal transitions, and pins the model predicate plus both present-gate
 //! call sites. No VM/GPU and no KMD change.
 
+#[path = "support/source_pins.rs"]
+mod source_pins;
+
 #[path = "power_pin_support/source_text.rs"]
 mod source_text;
 #[path = "power_pin_support/submit_checks.rs"]
@@ -14,8 +17,12 @@ use nv_win_core::gpu::power_lifecycle_model::{
 };
 use submit_checks::check_submit_predicate;
 
-const PRESENT_GATE_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/kmdod/present_gate.rs");
-const POWER_MODEL_RS: &str = include_str!("../src/gpu/power_lifecycle_model.rs");
+fn present_gate_rs() -> &'static str {
+    source_pins::source("kernel-wddm/src/dxgk/kmdod/present_gate.rs")
+}
+fn power_model_rs() -> &'static str {
+    source_pins::source("src/nvidia/src/gpu/power_lifecycle_model.rs")
+}
 
 const ALL_STATES: [LifecycleState; 10] = [
     LifecycleState::Uninitialized,
@@ -93,5 +100,5 @@ fn p2_submissions_allowed_only_in_running_d0() {
         }
     }
 
-    check_submit_predicate(POWER_MODEL_RS, PRESENT_GATE_RS).expect("submit predicate pin");
+    check_submit_predicate(power_model_rs(), present_gate_rs()).expect("submit predicate pin");
 }

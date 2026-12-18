@@ -19,6 +19,9 @@
 //!
 //! Offline only. No VM/HW execution.
 
+#[path = "support/source_pins.rs"]
+mod source_pins;
+
 use nv_win_abi::rm_display_ctrl::{
     DpAuxchCtrl, NV0073_CTRL_CMD_DP_AUXCH_CTRL, NV0073_CTRL_CMD_DP_GET_CAPS,
 };
@@ -47,7 +50,9 @@ use std::vec::Vec;
 
 /// The gate-1 audit script, parsed live so the harness enforces the same
 /// `MUTATING_IDS` classification (never a copied list).
-const GATE1_AUDIT_PY: &str = include_str!("../../../tools/audit_gate1_rm_controls.py");
+fn gate1_audit_py() -> &'static str {
+    source_pins::source("tools/audit_gate1_rm_controls.py")
+}
 
 const CMD_SYSTEM_GET_NUM_HEADS: u32 = 0x730102;
 const CMD_SPECIFIC_GET_EDID_V2: u32 = 0x730245;
@@ -69,10 +74,10 @@ const AUXCH_TYPE_AUX: u32 = 1 << 3;
 
 /// Parse the `MUTATING_IDS = { ... }` hex set from the audit script.
 fn audit_mutating_ids() -> Vec<u32> {
-    let start = GATE1_AUDIT_PY
+    let start = gate1_audit_py()
         .find("MUTATING_IDS = {")
         .expect("audit script must define MUTATING_IDS");
-    let body = &GATE1_AUDIT_PY[start..];
+    let body = &gate1_audit_py()[start..];
     let end = body.find('}').expect("unterminated MUTATING_IDS");
     let block = &body[..end];
     let mut ids = Vec::new();

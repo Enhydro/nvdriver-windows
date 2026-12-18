@@ -5,6 +5,9 @@
 //! public `POWER_ACTION` page and the public WDK `video.h`
 //! `DISPLAY_ADAPTER_HW_ID` constant. No VM/GPU and no KMD change.
 
+#[path = "support/source_pins.rs"]
+mod source_pins;
+
 #[path = "power_pin_support/source_text.rs"]
 mod source_text;
 
@@ -15,9 +18,15 @@ use nv_win_core::gpu::power_lifecycle_model::{
 };
 use source_text::{fn_block, squash};
 
-const PRESENT_GATE_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/kmdod/present_gate.rs");
-const DXGK_RS: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
-const POWER_LOG_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/power_log.rs");
+fn present_gate_rs() -> &'static str {
+    source_pins::source("kernel-wddm/src/dxgk/kmdod/present_gate.rs")
+}
+fn dxgk_rs() -> &'static str {
+    source_pins::source("kernel-wddm/src/dxgk.rs")
+}
+fn power_log_rs() -> &'static str {
+    source_pins::source("kernel-wddm/src/dxgk/power_log.rs")
+}
 
 #[test]
 fn p3_decode_power_action_covers_public_enum_values() {
@@ -89,13 +98,13 @@ fn p3_decode_device_uid_and_decision_are_total() {
 #[test]
 fn p3_power_handler_logs_decoded_fields_without_branching_on_them() {
     let set_power = fn_block(
-        DXGK_RS,
+        dxgk_rs(),
         "unsafe extern \"system\" fn dxgk_ddi_set_power_state(",
     );
     assert!(set_power.contains("power_log::decode_and_log_set_power("));
     assert!(set_power.contains("ctx.present_gate.note_power(decision)"));
     assert!(set_power.contains("power_log::log_power_plan(&plan);"));
-    let pl = squash(POWER_LOG_RS);
+    let pl = squash(power_log_rs());
     assert!(pl.contains("decode_power_decision("));
     assert!(pl.contains("b\"DdiPower\""));
     assert!(pl.contains("b\"SetPwr\""));
@@ -129,14 +138,14 @@ fn p3_power_handler_logs_decoded_fields_without_branching_on_them() {
     assert!(set_power.contains("else if device_power_state == 1"));
     assert!(set_power.contains("ctx.wddm_state.set_power_state(device_power_state)"));
 
-    let note_power = fn_block(PRESENT_GATE_RS, "pub fn note_power(");
+    let note_power = fn_block(present_gate_rs(), "pub fn note_power(");
     assert!(note_power.contains("decision: PowerDecisionFields"));
     assert!(note_power.contains("let device_power_state = decision.device_state_raw;"));
     let np = squash(note_power);
     assert!(np.contains(
         "PowerPlanLog{from,to:Self::state_code(to),plan_len:plan.lenasu64,gpu_steps:Self::gpu_steps(&plan),decision,}"
     ));
-    let plan = fn_block(PRESENT_GATE_RS, "pub const fn packed_plan_word(");
+    let plan = fn_block(present_gate_rs(), "pub const fn packed_plan_word(");
     for piece in [
         "(self.from & 0xFF)",
         "((self.to & 0xFFFF) << 8)",
@@ -150,7 +159,7 @@ fn p3_power_handler_logs_decoded_fields_without_branching_on_them() {
 #[test]
 fn p3_num_power_components_query_remains_zero() {
     let arm = fn_block(
-        DXGK_RS,
+        dxgk_rs(),
         "Some(QueryAdapterInfoType::NumPowerComponents) => {",
     );
     assert!(arm.contains("*q.output_data.cast::<u32>() = 0"));

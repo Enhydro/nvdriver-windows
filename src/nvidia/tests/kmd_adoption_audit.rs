@@ -4,13 +4,16 @@
 //! findings. They are `#[ignore]`d so the normal suite stays green and
 //! fail when run with `-- --ignored` on the audited tip.
 
+#[path = "support/source_pins.rs"]
+mod source_pins;
+
 /// K1: `DxgkDdiRemoveDevice` does not drain the `vblank_chain` before
 /// joining the completion poller. Stop and Surprise have the drain;
 /// Remove (including remove-without-stop) does not.
 #[test]
 #[ignore = "K1: RemoveDevice must drain vblank_chain before the poller join/free"]
 fn remove_device_must_drain_vblank_chain_before_poller_join() {
-    let src = include_str!("../../../kernel-wddm/src/dxgk.rs");
+    let src = source_pins::source("kernel-wddm/src/dxgk.rs");
     let start = src
         .find("fn dxgk_ddi_remove_device")
         .expect("remove-device handler");
@@ -30,7 +33,7 @@ fn remove_device_must_drain_vblank_chain_before_poller_join() {
 #[test]
 #[ignore = "K2: RestartFromTimeout must not replace the chain on wrong state"]
 fn restart_from_timeout_must_not_replace_the_chain() {
-    let src = include_str!("../../../kernel-wddm/src/dxgk.rs");
+    let src = source_pins::source("kernel-wddm/src/dxgk.rs");
     let start = src
         .find("fn dxgk_ddi_restart_from_timeout")
         .expect("restart handler");
@@ -49,7 +52,7 @@ fn restart_from_timeout_must_not_replace_the_chain() {
 /// returning SUCCESS without programming anything.
 #[test]
 fn set_target_gamma_refuses_while_gamma_caps_claim_none() {
-    let src = include_str!("../../../kernel-wddm/src/dxgk.rs");
+    let src = source_pins::source("kernel-wddm/src/dxgk.rs");
     let start = src
         .find("fn dxgk_ddi_set_target_gamma(")
         .expect("set-target-gamma handler");
@@ -78,8 +81,8 @@ fn set_target_gamma_refuses_while_gamma_caps_claim_none() {
 /// index, saturate its counters, and drop the old `& 15` aliasing.
 #[test]
 fn build_paging_buffer_counting_uses_full_index_saturating() {
-    let src = include_str!("../../../kernel-wddm/src/dxgk.rs");
-    let counters = include_str!("../../../kernel-wddm/src/dxgk/paging_counters.rs");
+    let src = source_pins::source("kernel-wddm/src/dxgk.rs");
+    let counters = source_pins::source("kernel-wddm/src/dxgk/paging_counters.rs");
     let start = src
         .find("fn dxgk_ddi_build_paging_buffer(")
         .expect("build-paging-buffer handler");

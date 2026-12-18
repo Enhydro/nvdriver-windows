@@ -2,6 +2,9 @@
 //! Steps 1-KMDDOD, 4, 6). Host-only source/buffer checks; no KMD execution,
 //! no VM, no GPU. Evidence `[A]` static + `[V]` host test.
 
+#[path = "support/source_pins.rs"]
+mod source_pins;
+
 use std::path::{Path, PathBuf};
 
 const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -49,7 +52,7 @@ fn assert_sources_lack(dir: &Path, forbidden: &[&str], reason: &str) {
 /// performs no direct protection-field writes itself.
 #[test]
 fn kmdod_caps_writer_delegates_to_zero_pinned_core_helper() {
-    let src = include_str!("../../../kernel-wddm/src/dxgk/kmdod.rs");
+    let src = source_pins::source("kernel-wddm/src/dxgk/kmdod.rs");
     let start = src
         .find("unsafe extern \"system\" fn kmdod_query_adapter_info")
         .expect("KMDDOD QueryAdapterInfo handler");
@@ -76,7 +79,7 @@ fn kmdod_caps_writer_delegates_to_zero_pinned_core_helper() {
 /// offline state-machine oracle only that never feeds OPM/ELD answers.
 #[test]
 fn hdcp_model_docs_name_state_machine_oracle_only() {
-    let hdcp = include_str!("../src/gpu/display/hdcp.rs");
+    let hdcp = source_pins::source("src/nvidia/src/gpu/display/hdcp.rs");
     for needle in [
         "offline",
         "state-machine oracle",

@@ -2,15 +2,22 @@
 //!
 //! `[A]` static source/doc checks only. No wire bytes, no VM/GPU claim.
 
+#[path = "support/source_pins.rs"]
+mod source_pins;
+
 use std::path::Path;
 
-const MODEL_RS: &str = include_str!("../src/gpu/display/mst_topology_model.rs");
-const DOC_MD: &str = include_str!("../../../docs/MST_TOPOLOGY_MODEL.md");
+fn model_rs() -> &'static str {
+    source_pins::source("src/nvidia/src/gpu/display/mst_topology_model.rs")
+}
+fn doc_md() -> &'static str {
+    source_pins::source("docs/MST_TOPOLOGY_MODEL.md")
+}
 const KERNEL_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../kernel-wddm/src");
 
 fn table_first_columns() -> Vec<String> {
     let mut out = Vec::new();
-    for line in DOC_MD.lines() {
+    for line in doc_md().lines() {
         let trimmed = line.trim();
         if !trimmed.starts_with("| `") {
             continue;
@@ -34,7 +41,7 @@ fn wi10_pinning_table_covers_every_model_const_and_request_exactly_once() {
     assert!(!items.is_empty(), "pinning table must have rows");
     // Every `pub const NAME` in the model appears exactly once in the table.
     let mut checked = 0usize;
-    for line in MODEL_RS.lines() {
+    for line in model_rs().lines() {
         let t = line.trim();
         if let Some(rest) = t.strip_prefix("pub const ") {
             if rest.starts_with("fn ") {
@@ -73,7 +80,7 @@ fn wi10_pinning_table_covers_every_model_const_and_request_exactly_once() {
     // Every table verdict row is one of the allowed audit verdicts; no
     // SPEC-DERIVED-CITED claim exists without a pinned public section.
     let mut rows = 0usize;
-    for line in DOC_MD.lines() {
+    for line in doc_md().lines() {
         let t = line.trim();
         if t.starts_with("| `") {
             rows += 1;
@@ -89,7 +96,7 @@ fn wi10_pinning_table_covers_every_model_const_and_request_exactly_once() {
 #[test]
 fn wi10_kernel_has_zero_mst_sideband_transactions_and_log_only_rad() {
     // No hardware-ready/attach verdict path exists in the model code pre-G5.
-    let code_only: String = MODEL_RS
+    let code_only: String = model_rs()
         .lines()
         .filter(|l| !l.trim_start().starts_with("//"))
         .collect::<Vec<_>>()
@@ -153,7 +160,7 @@ fn wi10_kernel_has_zero_mst_sideband_transactions_and_log_only_rad() {
     assert!(refs >= 3, "expected the pinned log-only RAD references");
     // The existing log-only direct-stream RAD decision stays in
     // QueryChildRelations with no wire/sideband call.
-    let dxgk = include_str!("../../../kernel-wddm/src/dxgk.rs");
+    let dxgk = source_pins::source("kernel-wddm/src/dxgk.rs");
     let start = dxgk
         .find("fn dxgk_ddi_query_child_relations(")
         .expect("relations handler");

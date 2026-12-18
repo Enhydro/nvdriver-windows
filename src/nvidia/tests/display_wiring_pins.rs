@@ -5,6 +5,9 @@
 //! Cases are split by WI into small sibling modules under
 //! `display_wiring_pins/`; shared fixtures live in `common.rs`.
 
+#[path = "support/source_pins.rs"]
+mod source_pins;
+
 #[path = "display_wiring_pins/common.rs"]
 mod common;
 #[path = "display_wiring_pins/wi0.rs"]

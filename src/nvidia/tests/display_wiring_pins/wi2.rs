@@ -195,10 +195,10 @@ fn wi2_recommend_seat_source_pins() {
     // Seat source pins: recommendation uses retained EDID, matrix base
     // feasibility (never DSC-only), custom validation entry, and callbacks
     // outside the state_lock; synthetic fallback preserved byte-for-byte.
-    let vidpn = normalized_code(include_str!(
-        "../../../../kernel-wddm/src/dxgk/kmdod/vidpn.rs"
+    let vidpn = normalized_code(crate::source_pins::source(
+        "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
     ));
-    let state = normalized_code(DISPLAY_STATE_RS);
+    let state = normalized_code(display_state_rs());
     assert!(vidpn.contains("retained_descriptor_source()"));
     assert!(vidpn.contains("collect_edid_supplemental_modes(&edid_snapshot[..extent],24,out)"));
     assert!(vidpn.contains("recommend_synthetic_mode(h_set,create,add)"));
@@ -207,7 +207,7 @@ fn wi2_recommend_seat_source_pins() {
     assert!(!vidpn.contains("DscVerdict"));
     assert!(!vidpn.contains("gsp_edid_preferred_mode"));
     // Synthetic fallback still writes the original fixed signal + preferred.
-    let vidpn_raw = include_str!("../../../../kernel-wddm/src/dxgk/kmdod/vidpn.rs");
+    let vidpn_raw = crate::source_pins::source("kernel-wddm/src/dxgk/kmdod/vidpn.rs");
     let synth = normalized_code(handler_body(vidpn_raw, "fn recommend_synthetic_mode("));
     assert!(synth.contains("fill_signal(m.add(8))"));
     assert!(synth.contains("w32(m,0,0)"));
@@ -217,7 +217,7 @@ fn wi2_recommend_seat_source_pins() {
     assert!(state.contains("validate_custom_timing(timing,link)"));
     // dxgk wrapper delegates directly (no old zero-supplement early return).
     let wrapper = normalized_code(handler_body(
-        DXGK_RS,
+        dxgk_rs(),
         "fn dxgk_ddi_recommend_monitor_modes(",
     ));
     assert!(wrapper.contains("kmdod::vidpn::recommend_monitor_modes(miniport_device_context,args)"));

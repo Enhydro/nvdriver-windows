@@ -5,15 +5,20 @@
 //! runtime/VM/GPU claim. Sources: public Microsoft Learn WDK DDI
 //! contracts and the in-repo TDR specification.
 
-const DXGK_RS: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
+#[path = "support/source_pins.rs"]
+mod source_pins;
+
+fn dxgk_rs() -> &'static str {
+    source_pins::source("kernel-wddm/src/dxgk.rs")
+}
 
 fn squash(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 fn segment(needle: &str) -> &'static str {
-    let start = DXGK_RS.find(needle).expect("seat missing");
-    let rest = &DXGK_RS[start..];
+    let start = dxgk_rs().find(needle).expect("seat missing");
+    let rest = &dxgk_rs()[start..];
     let end = rest[1..]
         .find("\nunsafe extern")
         .map(|e| e + 1)
@@ -100,7 +105,7 @@ fn tdr_r5_collect_dbg_info_seat_pinned() {
         !seg.contains("INVALID_PARAMETER"),
         "CollectDbgInfo null args must use a Learn-documented status (R5)"
     );
-    let dxgk = squash(DXGK_RS);
+    let dxgk = squash(dxgk_rs());
     let reset = squash(segment("fn dxgk_ddi_reset_from_timeout("));
     let restart = squash(segment("fn dxgk_ddi_restart_from_timeout("));
     assert!(reset.contains("publish_tdr_dbg_mirrors(ctx)"));
@@ -139,7 +144,7 @@ fn tdr_r6_poller_pause_gate_pinned() {
 fn tdr_r7_caps_and_flr_exclusion_pinned() {
     // R7: per-engine TDR stays unadvertised (O1/O2 open).
     assert!(
-        !DXGK_RS.contains("SupportPerEngineTDR"),
+        !dxgk_rs().contains("SupportPerEngineTDR"),
         "R7: SupportPerEngineTDR must stay unadvertised"
     );
     // §5: no TDR seat reaches FLR or GSP reset hardware.

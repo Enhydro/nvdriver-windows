@@ -2,6 +2,9 @@
 //! module (PT-3) plus source pins that no fabricated legacy telemetry path
 //! is revived. Offline `[V]` only; no hardware/VM/KMD execution.
 
+#[path = "support/source_pins.rs"]
+mod source_pins;
+
 use nv_win_abi::NvStatus;
 use nv_win_core::gpu::chip_arch::ArchFamily;
 use nv_win_core::gpu::ecc_report::EccReport;
@@ -348,7 +351,7 @@ fn fuzz_roundtrip_random_payloads() {
 
 #[test]
 fn source_pin_legacy_telemetry_controls_remain_refused() {
-    let controls = include_str!("../src/rmapi/controls.rs");
+    let controls = source_pins::source("src/nvidia/src/rmapi/controls.rs");
     let start = controls
         .find("cmd::NV2080_CTRL_CMD_ECC_GET_AGGREGATE_ERROR_COUNTS => {")
         .expect("ECC arm missing");
@@ -357,7 +360,7 @@ fn source_pin_legacy_telemetry_controls_remain_refused() {
         .expect("next arm missing");
     assert!(controls[start..start + end].contains("NvStatus::NOT_SUPPORTED"));
 
-    let mod_rs = include_str!("../src/rmapi/mod.rs");
+    let mod_rs = source_pins::source("src/nvidia/src/rmapi/mod.rs");
     let telemetry_arm_start = mod_rs
         .find("esc_id::KMD_NVML_GET_TELEMETRY => {")
         .expect("legacy telemetry arm missing");

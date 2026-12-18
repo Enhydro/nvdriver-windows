@@ -42,10 +42,16 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_DXGK_REL = "kernel-wddm/src/dxgk.rs"
+DEFAULT_RMAPI_REL = "src/nvidia/src/rmapi/mod.rs"
 DEFAULT_ABI_DIR = REPO_ROOT / "src" / "common" / "abi" / "src"
-DEFAULT_DXGK = REPO_ROOT / "kernel-wddm" / "src" / "dxgk.rs"
-DEFAULT_RMAPI = REPO_ROOT / "src" / "nvidia" / "src" / "rmapi" / "mod.rs"
+DEFAULT_DXGK = REPO_ROOT / DEFAULT_DXGK_REL
+DEFAULT_RMAPI = REPO_ROOT / DEFAULT_RMAPI_REL
 DEFAULT_CPL_DIR = REPO_ROOT / "apps" / "nvdriver-cpl" / "src"
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from source_pin_registry import load_registry  # noqa: E402
 
 HIGHLIGHTED_ESCAPES = [
     "KMD_GET_PCI_LOCATION",
@@ -319,19 +325,30 @@ def build_report(
 ) -> Dict[str, object]:
     root = Path(repo_root) if repo_root is not None else REPO_ROOT
     abi_dir = Path(abi_dir) if abi_dir is not None else DEFAULT_ABI_DIR
-    dxgk_path = Path(dxgk_path) if dxgk_path is not None else DEFAULT_DXGK
-    rmapi_path = Path(rmapi_path) if rmapi_path is not None else DEFAULT_RMAPI
+    registry = load_registry(root)
+    if dxgk_path is None:
+        dxgk_label = DEFAULT_DXGK_REL
+        dxgk_text = registry.read_logical_source(root, DEFAULT_DXGK_REL)
+    else:
+        dxgk_path = Path(dxgk_path)
+        dxgk_label = _display_path(dxgk_path, root)
+        dxgk_text = dxgk_path.read_text(encoding="utf-8-sig", errors="replace")
+    if rmapi_path is None:
+        rmapi_label = DEFAULT_RMAPI_REL
+        rmapi_text = registry.read_logical_source(root, DEFAULT_RMAPI_REL)
+    else:
+        rmapi_path = Path(rmapi_path)
+        rmapi_label = _display_path(rmapi_path, root)
+        rmapi_text = rmapi_path.read_text(encoding="utf-8-sig", errors="replace")
     cpl_dir = Path(cpl_dir) if cpl_dir is not None else DEFAULT_CPL_DIR
 
     abi_texts = _read_texts(root, abi_dir)
     cpl_texts = _read_texts(root, cpl_dir)
-    dxgk_label = _display_path(dxgk_path, root)
-    rmapi_label = _display_path(rmapi_path, root)
     analysis = analyze_escape_ids(
         abi_texts,
-        dxgk_path.read_text(encoding="utf-8-sig", errors="replace"),
+        dxgk_text,
         dxgk_label,
-        rmapi_path.read_text(encoding="utf-8-sig", errors="replace"),
+        rmapi_text,
         rmapi_label,
         cpl_texts,
     )

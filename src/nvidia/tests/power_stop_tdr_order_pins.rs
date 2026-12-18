@@ -4,6 +4,9 @@
 //! retire-before-announce / EN-clear-before-permit-clear, and restart
 //! ordering. No VM/GPU and no KMD change.
 
+#[path = "support/source_pins.rs"]
+mod source_pins;
+
 #[path = "power_pin_support/order_checks.rs"]
 mod order_checks;
 #[path = "power_pin_support/source_text.rs"]
@@ -18,8 +21,12 @@ use order_checks::{
 };
 use source_text::{fn_block, squash};
 
-const PRESENT_GATE_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/kmdod/present_gate.rs");
-const DXGK_RS: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
+fn present_gate_rs() -> &'static str {
+    source_pins::source("kernel-wddm/src/dxgk/kmdod/present_gate.rs")
+}
+fn dxgk_rs() -> &'static str {
+    source_pins::source("kernel-wddm/src/dxgk.rs")
+}
 
 fn plan_steps(plan: &LifecyclePlan) -> Vec<LifecycleStep> {
     let mut out = Vec::new();
@@ -33,7 +40,10 @@ fn plan_steps(plan: &LifecyclePlan) -> Vec<LifecycleStep> {
 
 #[test]
 fn p7_stop_trace_phase_order_pin() {
-    let stop_body = fn_block(DXGK_RS, "unsafe extern \"system\" fn dxgk_ddi_stop_device(");
+    let stop_body = fn_block(
+        dxgk_rs(),
+        "unsafe extern \"system\" fn dxgk_ddi_stop_device(",
+    );
     let mark = phases_after_calls(stop_body, "stop_trace::mark(");
     let proceed = phases_after_calls(stop_body, "stop_trace::proceed(");
     let mark_strs: Vec<&str> = mark.iter().map(String::as_str).collect();
@@ -114,13 +124,13 @@ fn p7_stop_plan_matches_model_reverse_teardown_order() {
 #[test]
 fn p7_tdr_retire_before_announce_and_en_clear_before_permit_clear() {
     let reset = fn_block(
-        DXGK_RS,
+        dxgk_rs(),
         "unsafe extern \"system\" fn dxgk_ddi_reset_from_timeout(",
     );
-    check_reset_order(reset, PRESENT_GATE_RS).expect("TDR reset order pin");
+    check_reset_order(reset, present_gate_rs()).expect("TDR reset order pin");
 
     let restart = fn_block(
-        DXGK_RS,
+        dxgk_rs(),
         "unsafe extern \"system\" fn dxgk_ddi_restart_from_timeout(",
     );
     check_restart_order(restart).expect("TDR restart order pin");
@@ -132,7 +142,7 @@ fn p7_tdr_retire_before_announce_and_en_clear_before_permit_clear() {
         "pub fn note_surprise(",
         "pub fn note_tdr(",
     ] {
-        let s = squash(fn_block(PRESENT_GATE_RS, marker));
+        let s = squash(fn_block(present_gate_rs(), marker));
         let clear = s
             .find("self.clear_gate6_permits();")
             .unwrap_or_else(|| panic!("{marker}: clear_gate6_permits missing"));

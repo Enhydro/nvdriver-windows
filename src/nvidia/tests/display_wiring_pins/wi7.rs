@@ -136,7 +136,7 @@ fn wi7_hotplug_store_and_seat_source_pins() {
     // Seat/store source pins: AlwaysConnected constructor, FSM only reached
     // through DisplayState methods, generation gate on QDD source, clear on
     // stable disconnect, no caps writes.
-    let state = normalized_code(DISPLAY_STATE_RS);
+    let state = normalized_code(display_state_rs());
     assert!(state.contains("pubhotplug:HotplugFsm"));
     assert!(
         state.contains("HotplugFsm::new(HpdAwareness::AlwaysConnected,HPD_DEFAULT_DEBOUNCE_TICKS)")
@@ -149,18 +149,21 @@ fn wi7_hotplug_store_and_seat_source_pins() {
     assert!(state.contains("self.edid_retained=EdidRetention::EMPTY;"));
     assert!(state.contains("self.sink_facts=SinkFacts::NONE;"));
     assert!(state.contains("self.viewport_plan=None;"));
-    let dx = normalized_code(DXGK_RS);
+    let dx = normalized_code(dxgk_rs());
     assert!(dx.contains("child_connected_for_query()"));
-    assert!(normalized_code(DISPLAY_HOOKS_RS).contains("observe_hotplug("));
+    assert!(normalized_code(display_hooks_rs()).contains("observe_hotplug("));
     assert!(dx.contains("observe_always_connected_poll("));
     assert!(dx.contains("display_detect_verdict(word,awareness)"));
     assert!(!dx.contains(".display_state.hotplug"));
-    let vidpn = normalized_code(include_str!(
-        "../../../../kernel-wddm/src/dxgk/kmdod/vidpn.rs"
+    let vidpn = normalized_code(crate::source_pins::source(
+        "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
     ));
     assert!(!vidpn.contains(".display_state.hotplug"));
     // QueryChildRelations output stays the single AlwaysConnected child.
-    let rel = normalized_code(handler_body(DXGK_RS, "fn dxgk_ddi_query_child_relations("));
+    let rel = normalized_code(handler_body(
+        dxgk_rs(),
+        "fn dxgk_ddi_query_child_relations(",
+    ));
     assert!(rel.contains("buf[0x10..0x14].copy_from_slice(&1u32.to_le_bytes())"));
     assert!(rel.contains("child_model::child_uid(0)"));
 }

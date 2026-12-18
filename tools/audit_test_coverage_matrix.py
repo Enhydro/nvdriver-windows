@@ -39,6 +39,7 @@ from typing import Dict, List, Optional, Set, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from audit_model_wiring import audit_model_wiring, strip_comments_and_strings  # noqa: E402
+from source_pin_registry import load_registry  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -61,8 +62,14 @@ def _word_re(name: str) -> "re.Pattern[str]":
     return re.compile(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])")
 
 
-def discover_modules(base: Path) -> List[Dict[str, object]]:
-    """Every module file under both crates, folded with companions."""
+def discover_modules(base: Path, registry=None) -> List[Dict[str, object]]:
+    """Every module file under both crates, folded with companions.
+
+    Portion files registered under a facade in ``tools/source_pin_registry.tsv``
+    are folded into the facade row (not emitted as new gap rows).
+    """
+    if registry is None:
+        registry = load_registry(base)
     modules: List[Dict[str, object]] = []
     for crate, rel_root in CRATES.items():
         src_root = base / rel_root / "src"
@@ -75,6 +82,8 @@ def discover_modules(base: Path) -> List[Dict[str, object]]:
         for path in sorted(src_root.rglob("*.rs")):
             rel = path.relative_to(base).as_posix()
             parts = path.relative_to(src_root).parts
+            if registry.is_portion(rel):
+                continue
             if path.name == "tests.rs":
                 # Companion test module (``<name>/tests.rs``); folded into
                 # the parent row in a second pass (directory parts sort
@@ -181,6 +190,7 @@ def audit_test_coverage(root: Optional[Path] = None) -> Dict[str, object]:
             )
         test_corpus[crate] = corpus
 
+    registry = load_registry(base)
     rows: List[Dict[str, object]] = []
     gap_keys: List[str] = []
     totals = {
@@ -197,12 +207,16 @@ def audit_test_coverage(root: Optional[Path] = None) -> Dict[str, object]:
         "wired_na": 0,
         "no_fuzz_diff": 0,
     }
-    for row in discover_modules(base):
+    for row in discover_modules(base, registry):
         path = row["path_obj"]
         assert isinstance(path, Path)
         name = str(row["name"])
         crate = str(row["crate"])
-        raw = _read(path)
+        source_parts = [
+            _read(base / rel)
+            for rel in registry.paths_for(str(row["file"]))
+        ]
+        raw = "\n".join(source_parts)
         cleaned = strip_comments_and_strings(raw)
         unit_tests = cleaned.count("#[test]")
         companion_paths: List[Path] = []

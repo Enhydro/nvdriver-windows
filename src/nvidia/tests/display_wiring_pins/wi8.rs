@@ -44,7 +44,7 @@ fn wi8_gamma_store_source_and_fp_ruling_pins() {
     // Kernel store source pins: GammaPlan shape, fixed buffer no stack
     // locals, preset-only CSC, validate gate via plan helpers, PQ refused in
     // KMD (OPEN-Q7 ruling: no f32 in kernel path), clear transitions.
-    let state = normalized_code(DISPLAY_STATE_RS);
+    let state = normalized_code(display_state_rs());
     assert!(state.contains("pubstructGammaPlan"));
     assert!(state.contains("pub lut:[u16;1024*3]") || state.contains("publut:[u16;1024*3]"));
     assert!(state.contains("pubgamma_plan:Option<GammaPlan>"));
@@ -60,7 +60,7 @@ fn wi8_gamma_store_source_and_fp_ruling_pins() {
     assert!(!state.contains("CscMatrix{") || !state.contains("csc:Some(CscMatrix"));
     assert!(state.contains("self.gamma_plan=None;"));
     // WI-0 refusal at the DDI seat remains unchanged in the Store slice.
-    let gamma_ddi = body_with_tags(DXGK_RS, "fn dxgk_ddi_set_target_gamma(");
+    let gamma_ddi = body_with_tags(dxgk_rs(), "fn dxgk_ddi_set_target_gamma(");
     assert!(gamma_ddi.contains("NtStatus::NOT_SUPPORTED.raw()"));
     assert!(!gamma_ddi.contains("NtStatus::SUCCESS"));
 }

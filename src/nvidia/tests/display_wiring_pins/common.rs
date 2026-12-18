@@ -1,11 +1,15 @@
 //! Shared source fixtures and text-normalization helpers for the display
 //! wiring pin modules. `[A]`/`[V]` offline only.
 
-pub(crate) const DXGK_RS: &str = include_str!("../../../../kernel-wddm/src/dxgk.rs");
-pub(crate) const DISPLAY_STATE_RS: &str =
-    include_str!("../../../../kernel-wddm/src/display_state.rs");
-pub(crate) const DISPLAY_HOOKS_RS: &str =
-    include_str!("../../../../kernel-wddm/src/dxgk/display_hooks.rs");
+pub(crate) fn dxgk_rs() -> &'static str {
+    crate::source_pins::source("kernel-wddm/src/dxgk.rs")
+}
+pub(crate) fn display_state_rs() -> &'static str {
+    crate::source_pins::source("kernel-wddm/src/display_state.rs")
+}
+pub(crate) fn display_hooks_rs() -> &'static str {
+    crate::source_pins::source("kernel-wddm/src/dxgk/display_hooks.rs")
+}
 
 /// Strip comments and string contents so source pins match code tokens only.
 pub(crate) fn normalized_code(src: &str) -> String {

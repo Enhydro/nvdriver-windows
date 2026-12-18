@@ -75,7 +75,7 @@ fn wi9_commit_viewport_invalid_source_fails_closed() {
 fn wi9_commit_seat_order_and_store_source_pins() {
     // Seat source order: consult -> flush -> clear/plan + gamma clear -> arm.
     // Existing F-A7 pins (gate5_review) also enforce consult/flush/arm order.
-    let commit = normalized_code(handler_body(DXGK_RS, "fn dxgk_ddi_commit_vid_pn("));
+    let commit = normalized_code(handler_body(dxgk_rs(), "fn dxgk_ddi_commit_vid_pn("));
     let consult_at = commit
         .find("consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout)")
         .unwrap();
@@ -93,12 +93,12 @@ fn wi9_commit_seat_order_and_store_source_pins() {
     );
     assert!(!commit.contains("plan_gamma_store("));
     assert!(!commit.contains("note_flip("));
-    let hooks = normalized_code(DISPLAY_HOOKS_RS);
+    let hooks = normalized_code(display_hooks_rs());
     assert!(hooks.contains("note_commit_stores("));
     assert!(hooks.contains("commit_stores_for_mode(source_width,source_height,powered_off)"));
-    let state = normalized_code(DISPLAY_STATE_RS);
+    let state = normalized_code(display_state_rs());
     let stores = normalized_code(handler_body(
-        include_str!("../../../../kernel-wddm/src/display_state.rs"),
+        crate::source_pins::source("kernel-wddm/src/display_state.rs"),
         "fn commit_stores_for_mode(",
     ));
     assert!(stores.contains("self.viewport_plan=None;"));

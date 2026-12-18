@@ -3,6 +3,9 @@
 //! refuses the ECC aggregate control instead of zero-filling healthy.
 //! Offline `[V]` only; no hardware, no GPU, no KMD execution.
 
+#[path = "support/source_pins.rs"]
+mod source_pins;
+
 use nv_win_core::gpu::ecc_report::{EccReport, EccReported};
 use nv_win_core::gpu::nvml_policy_model::{EccCounters, EccState, EccStatus, EccVolatility};
 
@@ -163,7 +166,7 @@ fn fuzz_ecc_resolve_distinguishes_zero_reading_from_unavailable() {
 
 #[test]
 fn source_pin_local_dispatcher_ecc_remains_not_supported() {
-    let source = include_str!("../src/rmapi/controls.rs");
+    let source = source_pins::source("src/nvidia/src/rmapi/controls.rs");
     let start = source
         .find("cmd::NV2080_CTRL_CMD_ECC_GET_AGGREGATE_ERROR_COUNTS => {")
         .expect("ECC arm missing");

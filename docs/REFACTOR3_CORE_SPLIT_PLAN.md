@@ -1,8 +1,14 @@
 # REFACTOR-3 — `nv-win-core` / `nv-win-abi` split plan (STEP 1, PLAN ONLY) [A]
 
-**Status:** PLAN awaiting Orchestrator B acceptance and composition of the
-conflicting lanes. **No production code moved yet.** Evidence tags: `[A]`
-static inventory/design only; no VM, GPU, or hardware claims.
+**Status:** **B accepted the file-split plan** at `1b63b658` / tree
+`5634db02` (file splits behind facades only). **Not approved / out of scope:**
+the §7-era `gpu/` and `gpu/display/` folder regrouping and all phase-name ->
+domain-owner renames (removed from scope; no production files moved). **STEP 2
+is blocked** until in-flight lanes compose and Orchestrator A sends the new
+base SHA. Shared source-pin registry work is implemented in its own commit
+(`docs/SOURCE_PIN_REGISTRY.md`) and awaits B acceptance before REFACTOR-2 or
+REFACTOR-4 moves pinned sources. Evidence tags: `[A]` static inventory/design
+only; no VM, GPU, or hardware claims.
 
 **Base:** composition tip `28381753d95610c79b7c7a35ebb8548a69571873`
 (tree `542251cd49d9acd9e690ef9a1e525e5fa8a0cd59`). Worktree:
@@ -26,11 +32,6 @@ symbol:
 (`/home/pepe/Downloads/CodingStandards/`). Existing repository license and
 clean-room boundaries are unchanged; no new dependencies, no third-party
 material, no `unsafe` additions, no public API/ABI behavior changes.
-
-**Also proposed (plan only, not STEP 2):** §7 subsystem-folder grouping for the
-flat `gpu/` (60 modules) and `gpu/display/` (67 modules) surfaces, and domain
-renames for phase-named modules (`gate5_*`, `gate6_*`, `g5b_*`,
-`first_modeset`) using old-path facades so no caller path breaks.
 
 ## 1. Behavior-preserving invariants `[A]`
 
@@ -404,6 +405,10 @@ portion and stop the decomposition commit.
 
 ## 5. Tooling, source-pin, and generated-doc preconditions `[A]`
 
+The shared logical-source registry is now implemented and documented in
+[docs/SOURCE_PIN_REGISTRY.md](SOURCE_PIN_REGISTRY.md); it owns the logical
+source map used by source-pin tests and the auditors below.
+
 These must land **before** production moves (one shared tooling pre-step,
 output-identical on unchanged base), otherwise existing gates either lose
 coverage or create baseline growth:
@@ -471,8 +476,7 @@ clears, so re-check immediately before starting STEP 2.
 
 | Lane / worktree-ref | Current in-flight surfaces | Conflict risk with REFACTOR-3 | Gate |
 |---|---|---|---|
-| FIX-2/PE frame fix — `wt/fix2-hvci-stack` (`/home/pepe/nvdriver-wt/fix2-hvci-stack`) | uncommitted `kernel-wddm/src/{dxgk.rs,display_state.rs}`, `gpu/display/{edid.rs,mode_list.rs,modeset_matrix_model.rs}`, `gpu/umd_submit_valid.rs(+tests)`, untracked `src/nvidia/tests/size_probe.rs` | No overlap with the 9 STEP 2 scoped files. Conflicts with §7 future grouping/rename moves of `edid.rs`, `mode_list.rs`, `modeset_matrix_model.rs`, `umd_submit_valid.rs`; wait for composition before §7 | Wait for composition confirmation |
-| FIX-2/PE frame fix — `wt/driverentry-stack-fix` (`/home/pepe/nvdriver-wt/driverentry-stack-fix`) | uncommitted `kernel-wddm/src/{display_state.rs,dxgk/kmdod/vidpn.rs,vblank_chain.rs}`, `src/nvidia/src/gpu/display/{dcb.rs,mod.rs}` (`#[inline(never)]`/stack-separating helpers), `mode_list.rs`, `modeset_matrix_model.rs`, `src/nvidia/src/rmapi/mod.rs` (**direct**: `#[inline(never)]` on `RmServer::init_zeroed` L203), `src/nvidia/src/wddm_state.rs` | **Direct conflict in `rmapi/mod.rs`**: compose this hunk first, then move the attribute + `init_zeroed` verbatim into `rmapi/server.rs`. Also conflicts with §7 display moves of `dcb.rs`/`mod.rs`/`mode_list.rs`/`modeset_matrix_model.rs` | Compose FIX-2 first |
+| FIX-2/PE frame fix — committed `d5f7202f`; remaining `wt/fix2-hvci-stack` (`/home/pepe/nvdriver-wt/fix2-hvci-stack`) | committed `d5f7202f` touches `kernel-wddm/src/{display_state.rs,dxgk/kmdod/vidpn.rs,vblank_chain.rs}`, `src/nvidia/src/gpu/display/{mode_list.rs,modeset_matrix_model.rs}`; `fix2-hvci-stack` additionally edits `dxgk.rs`, `edid.rs`, `umd_submit_valid.rs(+tests)` and adds `src/nvidia/tests/size_probe.rs` | **No conflict with the 9 STEP 2 scoped files.** `d5f7202f` does not touch `rmapi/mod.rs` (stale direct-conflict claim dropped). `mode_list.rs`/`modeset_matrix_model.rs` mattered only for the rejected folder regrouping, now out of scope. Re-check composition/base SHA before STEP 2 | A sends composed base SHA |
 | ESC-A F4/F9 — `fix/esc-f4-f9-composition` (`/home/pepe/nvdriver-wt/esc-f4f9-composition`, `30be813e`, 2 commits ahead) | `kernel-wddm/src/dxgk.rs`, `src/nvidia/src/gpu/umd_submit_valid.rs`, `src/nvidia/src/wddm_state.rs`, `src/nvidia/tests/escape_security.rs`, docs/tools/baselines (generated regen included) | No overlap with the 9 STEP 2 files. Future §7 grouping moves `umd_submit_valid.rs`; baseline/docs state differs, so final one-pass regen must run after composition; do not merge generated docs by hand | Compose first / coordinate final regen |
 | IMPL-2 — `wt/impl2-hwq-2838` (`/home/pepe/nvdriver-wt/impl2-hwq-2838`, commits `b90f9b4f`/`ac8e238d`) | `kernel-wddm/src/dxgk.rs`, `src/nvidia/src/gpu/hw_queue_model.rs`, new `hw_queue_model/ddi_signal.rs(+tests)`, `src/nvidia/src/wddm_state.rs`, new `src/nvidia/tests/fuzz_hw_queue_ddi.rs`, docs/audits | No overlap with the 9 STEP 2 files. Conflicts with §7 future grouping of `hw_queue_model.rs` into channels (and its new subdir must travel with it); compose first | Wait for composition confirmation |
 | PS5.1 validation fix — `wt/ps51-validate-fix` (`/home/pepe/nvdriver-wt/ps51-validate-fix`, `6e501f59`) | tools only: `tools/build_sys.ps1`, `tools/validate_all.ps1` | No source/tool overlap with REFACTOR-3; no conflict | None (use composed validation scripts for gates) |
@@ -484,124 +488,33 @@ Also re-check `git status` of all listed worktrees and whether `28381753` has
 moved before STEP 2; if a conflicting lane has landed a hunk in one of the 9
 files or in shared tooling, rebase/re-extract from the new composed base.
 
-## 7. Proposed subsystem grouping + phase-name renames (PLAN ONLY)
+## 7. Folder regrouping and phase-name renames — NOT APPROVED (out of scope) `[A]`
 
-**Not part of STEP 2.** This is a follow-up architecture proposal; it requires
-its own B approval and must wait for FIX-2/ESC-A/IMPL-2/REFACTOR-1/2
-composition. No file moves below are authorized by this plan.
+Orchestrator B **did not approve** the earlier plan-only proposal to group the
+flat `gpu/` and `gpu/display/` surfaces into subsystem folders or rename
+phase-named modules (`gate5_*`, `gate6_*`, `g5b_*`, `first_modeset`,
+`first_workload`) to domain owners. Both are removed from REFACTOR-3 scope; no
+such moves will be made. The rejected proposal remains in commit `1b63b658`
+for history only. STEP 2 covers only the nine file splits in §3 behind
+original-path facades.
 
-### 7.1 Scheme: old path stays a facade, narrow owner receives the file
+## 8. STEP 2 execution order and per-commit proof (after composed base SHA)
 
-For a move `gpu/<old>.rs` -> `gpu/<group>/<old>.rs`:
-
-- Old `gpu/<old>.rs` becomes a thin facade: `pub use super::<group>::<old>::*;`
-  (plus `pub use` of module-level items/types) so every existing
-  `nv_win_core::gpu::<old>::…` path and every `include_str!`/source-pin test
-  path works until explicitly updated.
-- `gpu.rs` keeps its `pub mod <old>;` declaration unchanged; no caller imports
-  change. Inherent methods/types stay same symbols via re-export.
-- Existing directories (`old/`, `old/tests.rs`, nested subdirs) move with the
-  owner and the old facade preserves `#[cfg(test)] mod tests;` via `#[path]`
-  if needed so `gpu::<old>::tests::*` test names remain identical.
-- Subsystem folders own only related behavior; no `util`/`common`/`misc`
-  catch-all. Cross-group imports go through narrow leaf modules, never through
-  facade roots (avoid cycles). `gpu.rs`/`display/mod.rs` remain registration
-  facades.
-- Tooling must be taught the facade -> owner map (same logical-module
-  registry as §5) before any move: `audit_model_wiring` must select the real
-  owner for `*_model` public surface (not a facade or duplicate stem),
-  `audit_test_coverage_matrix` folds facade+owner into one logical row,
-  display coverage reports one logical file, and generated docs are regenerated
-  once at the end. Source-pin tests are retargeted to owner paths in the same
-  commit that moves the text (no pin weakening).
-- Phase-named module renames create the new domain-named module as the owner
-  and keep the old phase path as a re-export facade; old test module path is
-  preserved on the facade (e.g. `#[cfg(test)] mod tests;` with a `#[path]`
-  to the existing tests), so no test full path/name changes.
-
-### 7.2 Flat `gpu/` (60 flat `.rs` modules; existing subdirectories travel with owner)
-
-| Proposed folder | Modules moved there (owner) |
-|---|---|
-| `gpu/arch/` | `chip_arch`, `vbios_rom` |
-| `gpu/boot/` | `fsp`, `ga10x_boot`, `ga10x_booter`, `ga10x_bootloader`, `ga10x_falcon_ctl`, `ga10x_fwsec`, `ga10x_gfw`, `ga10x_gsp`, `ga10x_hs_falcon`, `ga10x_r570`, `ga10x_wpr_meta`, `pre_gsp_exec_model` (existing `pre_gsp/` travels with it) |
-| `gpu/channels/` | `channel_alloc_model`, `engine_push_model`, `hw_queue_model`, `nop_kick_model`, `submit_model`, `sync_timeline` |
-| `gpu/memory/` | `bar_engine_init_model`, `dma_sg_iommu_model`, `gmmu_ga10x`, `gmmu_v1_model`, `gmmu_v3_model`, `vidmm_model`, `vram_vaspace_model` |
-| `gpu/gsp/` | `gsp_boot`, `gsp_image`, `gsp_live`, `gsp_pointer_controls`, `gsp_rpc`, `gsp_sequencer`, `gsp_split_turing`, `gsp_transport` |
-| `gpu/interrupts/` | `intr_table_probe`, `irq_demux_model` |
-| `gpu/bus/` | `nvlink`, `pcie_aspm_aer`, `rebar_model` |
-| `gpu/power/` | `fan_cooler`, `power_lifecycle_model`, `rc_watchdog`, `rtd3_pm`, `stop_budget_model`, `thermal_monitor` |
-| `gpu/telemetry/` | `ecc_report`, `nvml_policy_model`, `telemetry`, `telemetry_snapshot_codec` |
-| `gpu/video/` | `ofa_nvjpg`, `video_engine_model`, `video_falcon`, `video_processor_model` |
-| `gpu/display/` | `present_blit_model` (joins the display subsystem) |
-| `gpu/scenarios/` | `first_workload_model` -> owner rename `workload_pipeline_model` (§7.4) |
-| `gpu/validation/` | `umd_submit_valid` |
-| `gpu/diagnostics/` | `vm_evidence` |
-| `gpu/features/` | `ada_tensor_unlock` |
-| `gpu/oracle/` | `sim_gpu_model` |
-
-Existing `gpu/*/` directories are moved alongside their paired module facade
-(`bar_engine_init_model/`, `channel_alloc_model/`, etc.); no orphaned files
-are left behind. The `gpu.rs` module declarations keep old paths for every
-moved module.
-
-### 7.3 Flat `gpu/display/` (67 flat `.rs` modules + 53 directories/standalone `mod.rs` units)
-
-| Proposed folder | Modules moved there (owner; existing directories travel with owner) |
-|---|---|
-| `gpu/display/topology/` | `child_model`, `custom_timing_model`, `dcb`, `edid`, `mode_change_model`, `mode_list`, `modeset_matrix_model`, `modeset_transition_executor`, `mst_topology_model`, `vidpn_model` |
-| `gpu/display/link/` | `dp_aux`, `dp_aux_train`, `dp_link_model`, `dp_sink_eval`, `dp_stream_params`, `dp_train_sequence`, `hdcp`, `hdmi_audio_model`, `head_readback`, `rm_link_transport`, `sim_dp_sink`, plus renamed `gate5_aux_read` -> `aux_dpcd_read_model` |
-| `gpu/display/present/` | `present_model`, `present_queue_model`, `flip_chain_model`, `flip_completion_model`, `hw_flip_queue_model`, `scanout_plan`, `scanout_presenter`, `scanout_backing/`, `scanout_iso_join/`, `scanout_register_model/`, `scanout_teardown_model/`, `vblank_notify_model`, `notifier_bind_model`, `isr_handoff_model`, `proof_readiness`, `tearing_model`, `frame_latency_model`, `frame_stats_model`, `dwm_session_model`, and `gpu/present_blit_model` from §7.2 |
-| `gpu/display/evo/` | `evo_bringup`, `evo_channel_model`, `evo_core`, `evo_ctxdma_model`, `evo_gate_model`, `evo_hang_model`, `evo_method_stream`, `evo_notifier`, `evo_publish_ack`, `evo_ring`, `evo_update_sequence`, `evo_window`, `gmmu_root_install` |
-| `gpu/display/color/` | `advanced_color_model`, `color_cursor_model`, `dsc_model`, `gamma_csc_model`, `hdr_static_model`, `panel_edp_psr_model`, `scaler_model`, `vrr_gsync`, `vrr_range_model` |
-| `gpu/display/mpo/` | `mpo_model` |
-| `gpu/display/modeset/` | renamed phase models `first_modeset_model` -> `modeset_rehearsal_model`, `gate5_rm_sequence_model` -> `modeset_rm_sequence_model`, `gate5_rollback_model` -> `modeset_rollback_model`, `gate5_journal` -> `modeset_journal`, `gate5_budget_fit` -> `modeset_rollback_budget_model`, `gate5_inputs` -> `modeset_inputs_model`, `gate6_rehearsal` -> `display_session_rehearsal` |
-
-`gpu/display/mod.rs` keeps `pub mod` declarations for every old path; old
-paths remain facade re-export files at `gpu/display/<old>.rs`. `head_readback`
-and the four standalone `scanout_*` directory modules (`scanout_backing`,
-`scanout_iso_join`, `scanout_register_model`, `scanout_teardown_model`) move
-with their owner folders while old paths stay as facades where applicable.
-
-### 7.4 Phase-name -> domain-owner rename table (proposal)
-
-| Old path/module (facade kept) | Proposed domain owner | Owner folder |
-|---|---|---|
-| `gpu/display/first_modeset_model` | `modeset_rehearsal_model` | `display/modeset/` |
-| `gpu/display/gate5_rm_sequence_model` | `modeset_rm_sequence_model` | `display/modeset/` |
-| `gpu/display/gate5_rollback_model` | `modeset_rollback_model` | `display/modeset/` |
-| `gpu/display/gate5_journal` | `modeset_journal` | `display/modeset/` |
-| `gpu/display/gate5_budget_fit` | `modeset_rollback_budget_model` | `display/modeset/` |
-| `gpu/display/gate5_inputs` | `modeset_inputs_model` | `display/modeset/` |
-| `gpu/display/gate5_aux_read` | `aux_dpcd_read_model` | `display/link/` |
-| `gpu/display/gate6_rehearsal` | `display_session_rehearsal` | `display/modeset/` |
-| `gpu/first_workload_model` | `workload_pipeline_model` | `gpu/scenarios/` |
-| `kernel-wddm/gate5_rm_codecs` (outside this lane) | `display_rm_codecs` | `kernel-wddm/display/` — coordinate REFACTOR-1/2 owner |
-| `kernel-wddm/g5b_executor` (outside this lane) | `program_flip_executor` | `kernel-wddm/flip/` — coordinate REFACTOR-1/2 owner |
-| `kernel-wddm/g5b_publish` (outside this lane) | `program_flip_publish` | `kernel-wddm/flip/` — coordinate REFACTOR-1/2 owner |
-
-For every rename, the old module file remains as a `pub use` facade (and old
-`#[cfg(test)] mod tests;` path preserved), so `gpu::display::gate5_*` /
-`gpu::display::first_modeset_model` / `gpu::first_workload_model` and all
-existing tests/symbols/imports keep compiling. Test file names are not renamed
-in the same move; a later explicit test-owner ticket may rename files only if
-test functions/counts stay identical or are reported.
-
-## 8. STEP 2 execution order and per-commit proof (after B accepts + conflicts composed)
-
-1. **Shared tooling pre-step (output-identical):** add logical portion
-   registry/helpers for §5 scanners, retarget source-pin tests, verify on
-   unchanged base that all scorecard/generated reports are unchanged (except
-   allowed tool test additions counted and reported). Coordinate file
-   ownership with REFACTOR-1/2 so overlapping scanner scripts have one author
-   at a time.
+1. **Shared source-pin registry (implemented, awaiting B acceptance):**
+   `tools/source_pin_registry.tsv`, `tools/source_pin_registry.py`, the Rust
+   helper `src/nvidia/tests/support/source_pins.rs`, split-aware
+   `audit_test_coverage_matrix` / `audit_model_wiring` / `audit_cpl_abi` /
+   `audit_display_ddis` reads, migration of non-R4-owned source-pin tests, and
+   API docs in `docs/SOURCE_PIN_REGISTRY.md` are in their own commit. R2/R4
+   STEP 2 must wait for B acceptance of that registry; R4 wires
+   `gate5_review.rs` through the same API (no separate scheme).
 2. **Move-only portion commits, one file at a time, narrowest owner first:**
    `wddm.rs` -> `wddm_args.rs` (ABI crate), then `vidmm_model.rs` ->
    `first_workload_model.rs` -> `channel_alloc_model.rs` ->
    `gate5_rm_sequence_model.rs` -> `first_modeset_model.rs` (core),
-   `controls.rs` -> `mod.rs` (rmapi; after FIX-2 `init_zeroed` hunk is
-   composed). Each commit moves code verbatim, creates facade re-exports,
-   moves/preserves tests, and leaves no behavior change.
+   `controls.rs` -> `mod.rs` (rmapi). Each commit moves code verbatim,
+   creates facade re-exports, moves/preserves tests, and leaves no behavior
+   change; the shared source-pin registry handles the pin reads.
 3. **Mechanical decomposition commits:** only §4 approved helpers, one
    function per commit, with line-order/status/trace digest proofs; stop if not
    mechanical.
@@ -630,16 +543,14 @@ test functions/counts stay identical or are reported.
   growth, or any emitted diff not explained by a move/mechanical helper ->
   stop and re-plan; never weaken an audit or test to pass.
 
-## 9. Open items for B `[A]`
+## 9. Open items for B / A `[A]`
 
-1. Accept/reject the §3 portion trees and §7 grouping/rename proposal (STEP 2
-   only executes §3 after B acceptance; §7 is explicitly deferred).
-2. Confirm shared tooling pre-step ownership/merge order with REFACTOR-1/2
-   (`audit_model_wiring.py`, `audit_display_ddis.py`, `audit_kmd_readiness.py`,
-   `run_offline_parity_checks.py`), and confirm one final generated-doc regen
-   is run after all refactor lanes land.
-3. Confirm FIX-2 `wt/driverentry-stack-fix` `rmapi/mod.rs` `#[inline(never)]`
-   hunk is composed before `rmapi` split, and re-check worktree status right
-   before STEP 2.
-4. Orchestrator to add the `AGENTS.md` pointer line for this plan at landing
-   (pointer lines are orchestrator-only per `docs/ORCHESTRATION_PLAN.md` §7).
+1. **B acceptance of the shared source-pin registry commit** (tip reported
+   separately); required before REFACTOR-2 or REFACTOR-4 STEP 2.
+2. **STEP 2 base SHA** from Orchestrator A after in-flight lanes compose; then
+   re-check worktree status and execute the file splits in §3 only.
+3. Confirm one final generated-doc regen is run after all refactor lanes land
+   (REFACTOR-1/2/3/4); no generated-doc hand edits.
+4. Orchestrator to add `AGENTS.md` pointer lines for this plan and
+   `docs/SOURCE_PIN_REGISTRY.md` at landing (pointer lines are
+   orchestrator-only per `docs/ORCHESTRATION_PLAN.md` §7).

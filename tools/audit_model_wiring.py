@@ -72,6 +72,10 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from source_pin_registry import load_registry  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 CORE_SRC = Path("src/nvidia/src")
@@ -238,13 +242,22 @@ def module_path_for(rel_parts: List[str]) -> str:
     return "::".join(dirs + [stem])
 
 
-def discover_models(core_root: Path) -> Dict[str, Dict[str, object]]:
-    """Map model name -> {file, path} for named + ``*_model.rs`` files."""
+def discover_models(core_root: Path, base: Optional[Path] = None) -> Dict[str, Dict[str, object]]:
+    """Map model name -> {file, path, source_files} for models.
+
+    Registered split portions fold into their facade's public surface rather
+    than becoming duplicate/empty models.
+    """
     found: Dict[str, Dict[str, object]] = {}
     if not core_root.is_dir():
         return found
+    root = Path(base) if base is not None else core_root.parents[2]
+    registry = load_registry(root)
     for path in sorted(core_root.rglob("*.rs")):
         if path.name == "tests.rs":
+            continue
+        rel_repo = path.relative_to(root).as_posix()
+        if registry.is_portion(rel_repo):
             continue
         rel = path.relative_to(core_root)
         if path.name == "mod.rs":
@@ -256,7 +269,12 @@ def discover_models(core_root: Path) -> Dict[str, Dict[str, object]]:
         if not name or name in found:
             continue
         parts = list(rel.parts[:-1]) + ([name] if path.name == "mod.rs" else [path.stem])
-        found[name] = {"file": path, "path": module_path_for(parts)}
+        source_files = [root / r for r in registry.paths_for(rel_repo)]
+        found[name] = {
+            "file": path,
+            "path": module_path_for(parts),
+            "source_files": source_files,
+        }
     return found
 
 
@@ -427,7 +445,7 @@ def audit_model_wiring(root: Optional[Path] = None) -> Dict[str, object]:
     base = (root or REPO_ROOT).resolve()
     core_root = base / CORE_SRC
     kmd_root = base / KMD_SRC
-    discovered = discover_models(core_root)
+    discovered = discover_models(core_root, base)
     missing_named = [name for name in NAMED_MODELS if name not in discovered]
     model_names = set(discovered)
     all_sites: Dict[str, List[Dict[str, object]]] = {name: [] for name in model_names}
@@ -445,7 +463,12 @@ def audit_model_wiring(root: Optional[Path] = None) -> Dict[str, object]:
         info = discovered[name]
         path = info["file"]
         assert isinstance(path, Path)
-        cleaned = strip_comments_and_strings(path.read_text(encoding="utf-8", errors="replace"))
+        source_files = info.get("source_files") or [path]
+        raw_parts = [
+            Path(p).read_text(encoding="utf-8", errors="replace")
+            for p in source_files
+        ]
+        cleaned = strip_comments_and_strings("\n".join(raw_parts))
         surface = public_surface(cleaned, cfg_block_spans(cleaned))
         sites = sorted(
             all_sites[name],

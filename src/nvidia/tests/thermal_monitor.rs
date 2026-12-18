@@ -3,6 +3,9 @@
 //! Evidence `[V]` offline only: static source pins plus pure API checks,
 //! no VM/GPU and no KMD change.
 
+#[path = "support/source_pins.rs"]
+mod source_pins;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -13,14 +16,16 @@ use nv_win_core::gpu::telemetry::GpuTelemetrySnapshot;
 use nv_win_core::gpu::telemetry_snapshot_codec::TelemetrySnapshotPayload;
 use nv_win_core::gpu::thermal_monitor::{ReasonKnowledge, ThrottleReport};
 
-const CODEC_RS: &str = include_str!("../src/gpu/telemetry_snapshot_codec/snapshot_payload.rs");
+fn codec_rs() -> &'static str {
+    source_pins::source("src/nvidia/src/gpu/telemetry_snapshot_codec/snapshot_payload.rs")
+}
 
 #[test]
 fn from_snapshot_uses_graded_builder_without_false_feeds() {
-    let start = CODEC_RS
+    let start = codec_rs()
         .find("pub fn from_snapshot(")
         .expect("from_snapshot missing");
-    let body = &CODEC_RS[start..];
+    let body = &codec_rs()[start..];
     assert!(
         body.contains("ThrottleReport::from_policy_and_snapshot(policy, &snapshot)"),
         "from_snapshot must use the graded throttle report builder"

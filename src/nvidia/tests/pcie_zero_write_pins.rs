@@ -4,13 +4,24 @@
 //! path, the KMD tree has no `PCI_EXPRESS_LINK_CONTROL` path, and `pci.rs`
 //! selects only FLR reset bits (`[1<<5, 1<<0]`), never secondary-bus reset.
 
+#[path = "support/source_pins.rs"]
+mod source_pins;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const DECODER_MODULE_RS: &str = include_str!("../src/gpu/pcie_aspm_aer.rs");
-const ASPM_DECODER_RS: &str = include_str!("../src/gpu/pcie_aspm_aer/aspm.rs");
-const AER_DECODER_RS: &str = include_str!("../src/gpu/pcie_aspm_aer/aer.rs");
-const PCI_RS: &str = include_str!("../../../kernel-wddm/src/pci.rs");
+fn decoder_module_rs() -> &'static str {
+    source_pins::source("src/nvidia/src/gpu/pcie_aspm_aer.rs")
+}
+fn aspm_decoder_rs() -> &'static str {
+    source_pins::source("src/nvidia/src/gpu/pcie_aspm_aer/aspm.rs")
+}
+fn aer_decoder_rs() -> &'static str {
+    source_pins::source("src/nvidia/src/gpu/pcie_aspm_aer/aer.rs")
+}
+fn pci_rs() -> &'static str {
+    source_pins::source("kernel-wddm/src/pci.rs")
+}
 
 fn squash(src: &str) -> String {
     let mut out = String::new();
@@ -40,7 +51,7 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn p5_decoder_module_has_no_write_path_and_kmd_has_no_aspm_writes() {
-    for source in [DECODER_MODULE_RS, ASPM_DECODER_RS, AER_DECODER_RS] {
+    for source in [decoder_module_rs(), aspm_decoder_rs(), aer_decoder_rs()] {
         let code = squash(source);
         for forbidden in [
             "unsafe",
@@ -76,7 +87,7 @@ fn p5_decoder_module_has_no_write_path_and_kmd_has_no_aspm_writes() {
 
 #[test]
 fn p5_pci_reset_selection_is_flr_only_no_secondary_bus_reset() {
-    let pci = squash(PCI_RS);
+    let pci = squash(pci_rs());
     let want = "ifbst>=0&&count>=1{letmutchosen:Option<(usize,u64)>=None;letpriorities:[u64;2]=[1<<5,1<<0];for&bitin&priorities{foridxin0..(countasusize).min(2){if(infos[idx].reset_type_supported&bit)!=0{chosen=Some((idx,bit));break;}}ifchosen.is_some(){break;}}ifletSome((idx,bit))=chosen{";
     assert_eq!(
         pci.matches(want).count(),
@@ -91,5 +102,5 @@ fn p5_pci_reset_selection_is_flr_only_no_secondary_bus_reset() {
         !pci.contains("1<<2"),
         "secondary-bus-reset bit 2 must stay unselected"
     );
-    assert!(PCI_RS.contains("Secondary-bus reset is deliberately NOT selected (D18)"));
+    assert!(pci_rs().contains("Secondary-bus reset is deliberately NOT selected (D18)"));
 }

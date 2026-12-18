@@ -12,6 +12,9 @@
 //!   their specific model fixes land. The KMD selector-namespace guard runs
 //!   by default because the separate deny-only selector is now wired.
 
+#[path = "support/source_pins.rs"]
+mod source_pins;
+
 use nv_win_core::gpu::display::dp_stream_params::{compute_dp_stream_watermark, DpStreamTiming};
 use nv_win_core::gpu::display::evo_channel_model::{
     IsoCtxDma, NotifierCtxDma, DMA_ACCESS_RDWR, DMA_TARGET_VRAM,
@@ -492,13 +495,13 @@ fn x6_operator_gate_numbers_do_not_alias_across_models() {
     assert_eq!(action_for_gate(4), EvoGateAction::LegacyBareUpdate);
     assert_eq!(action_for_gate(5), EvoGateAction::DpTrainingDenied);
     assert_eq!(action_for_gate(9), EvoGateAction::LegacyExperimentDenied);
-    assert!(AMPERE_RS.contains("nvwin_evo_gate.txt"));
-    assert!(AMPERE_RS.contains("nvwin_g5_stage.txt"));
-    assert!(AMPERE_RS.contains("Gate5Selector::RmOnly"));
-    assert!(AMPERE_RS.contains("Gate5Selector::FullModeset"));
-    assert!(AMPERE_RS.contains("struct G5MutationPermit"));
-    assert!(AMPERE_RS.contains("fn gate5_deny_dispatch("));
-    assert!(!AMPERE_RS.contains("ampere_gate5_dispatch"));
+    assert!(ampere_rs().contains("nvwin_evo_gate.txt"));
+    assert!(ampere_rs().contains("nvwin_g5_stage.txt"));
+    assert!(ampere_rs().contains("Gate5Selector::RmOnly"));
+    assert!(ampere_rs().contains("Gate5Selector::FullModeset"));
+    assert!(ampere_rs().contains("struct G5MutationPermit"));
+    assert!(ampere_rs().contains("fn gate5_deny_dispatch("));
+    assert!(!ampere_rs().contains("ampere_gate5_dispatch"));
 }
 
 /// X7: G5-6 forward steps 0 and 1 are raw AUX power (DPCD 0x600 = D0) and a raw
@@ -552,9 +555,15 @@ fn x8_assign_sor_readback_glues_to_route_sor_and_protocol() {
 // ---------------------------------------------------------------------------
 
 /// KMD source scanned by the tripwires (offline, read-only).
-const AMPERE_RS: &str = include_str!("../../../kernel-wddm/src/gsp_session/ampere.rs");
-const PRESENT_GATE_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/kmdod/present_gate.rs");
-const OPTIN_STATE_RS: &str = include_str!("../src/optin_state.rs");
+fn ampere_rs() -> &'static str {
+    source_pins::source("kernel-wddm/src/gsp_session/ampere.rs")
+}
+fn present_gate_rs() -> &'static str {
+    source_pins::source("kernel-wddm/src/dxgk/kmdod/present_gate.rs")
+}
+fn optin_state_rs() -> &'static str {
+    source_pins::source("src/nvidia/src/optin_state.rs")
+}
 
 /// Independent transcription of nouveau's RAMHT hash and bind context
 /// (`nvkm/core/ramht.c:30-41`, `r535/disp.c:150-155`, `addr = -9`) for the GA102
@@ -607,7 +616,7 @@ fn guard_ramht_hash_and_context_match_nouveau_reference() {
 #[test]
 fn tripwire_kmd_has_no_gate5_dispatcher_yet() {
     assert!(
-        !AMPERE_RS.contains("ampere_gate5_dispatch"),
+        !ampere_rs().contains("ampere_gate5_dispatch"),
         "a gate-5 dispatcher landed in ampere.rs: re-review (GATE5_READINESS_REVIEW.md) and delete this tripwire"
     );
 }
@@ -620,7 +629,7 @@ fn tripwire_kmd_has_no_gate5_dispatcher_yet() {
 #[ignore = "G5-7 N1: KMD still hard-codes INST_VRAM = 0x0200_0000 for WRITE_INST_MEM"]
 fn n1_kmd_display_inst_mem_is_a_reserved_block_not_a_constant() {
     assert!(
-        !AMPERE_RS.contains("INST_VRAM: u64 = 0x0200_0000"),
+        !ampere_rs().contains("INST_VRAM: u64 = 0x0200_0000"),
         "WRITE_INST_MEM base is a hard-coded constant"
     );
 }
@@ -711,8 +720,8 @@ fn y4_e2e_complete_requires_updates_finished() {
 /// another SOR or to link B would be encoded against the wrong OR.
 #[test]
 fn y5_e2e_route_comes_from_assign_sor_readback() {
-    const FIRST_MODESET_RS: &str = include_str!("../src/gpu/display/first_modeset_model.rs");
-    let e2e = &FIRST_MODESET_RS[FIRST_MODESET_RS
+    let first_modeset_rs = source_pins::source("src/nvidia/src/gpu/display/first_modeset_model.rs");
+    let e2e = &first_modeset_rs[first_modeset_rs
         .find("pub fn run_full_ladder_e2e_with_edid")
         .expect("e2e present")..];
     assert!(
@@ -951,12 +960,12 @@ fn guard_gate5_stage_policy_is_independent_and_ordered() {
     // maps RmOnly->StaticScanout (6a) / FullModeset->FlipChain (6b) and
     // consults PresentGate, which calls evaluate_gate6 — the core policy
     // asserted directly above remains the authority.
-    assert!(AMPERE_RS.contains("Gate5Selector::RmOnly => Gate6Stage::StaticScanout"));
-    assert!(AMPERE_RS.contains("Gate5Selector::FullModeset => Gate6Stage::FlipChain"));
-    assert!(AMPERE_RS.contains("present_gate.consult_gate6(requested_stage)"));
+    assert!(ampere_rs().contains("Gate5Selector::RmOnly => Gate6Stage::StaticScanout"));
+    assert!(ampere_rs().contains("Gate5Selector::FullModeset => Gate6Stage::FlipChain"));
+    assert!(ampere_rs().contains("present_gate.consult_gate6(requested_stage)"));
     // FLIP-B6 one-owner reshape: PresentGate delegates to its single owned
     // OptInState, whose consult calls the gate-6 predicate.
-    assert!(PRESENT_GATE_RS.contains("self.optin.consult_gate6(requested)"));
-    assert!(PRESENT_GATE_RS.contains("optin: OptInState::new()"));
-    assert!(OPTIN_STATE_RS.contains("evaluate_gate6(&Gate6Inputs"));
+    assert!(present_gate_rs().contains("self.optin.consult_gate6(requested)"));
+    assert!(present_gate_rs().contains("optin: OptInState::new()"));
+    assert!(optin_state_rs().contains("evaluate_gate6(&Gate6Inputs"));
 }
