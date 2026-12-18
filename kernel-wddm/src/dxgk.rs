@@ -6298,6 +6298,18 @@ unsafe extern "system" fn dxgk_ddi_submit_command_to_hw_queue(
     }
 }
 
+/// `DxgkDdiSignalMonitoredFence`. IRQL: PASSIVE_LEVEL [D] (WDK page;
+/// zero-level for RenderGdi/PresentBlt).
+///
+/// Public Learn contract
+/// (<https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_signalmonitoredfence>
+/// and `DXGKARG_SIGNALMONITOREDFENCE`): the DDI adds a GPU instruction to
+/// signal the monitored fence to the DMA buffer, the CPU VA is the
+/// currently-signaled value, and the return value is `NTSTATUS`. This build
+/// has no GPU fence-signal instruction emitter, so the path fails closed:
+/// malformed requests return their validation error, valid requests return
+/// `STATUS_NOT_SUPPORTED`, and the handler never publishes the CPU VA,
+/// advances `SyncTimeline`, or enqueues a completion.
 unsafe extern "system" fn dxgk_ddi_signal_monitored_fence(
     h_context: Pvoid,
     args: *mut DxgkArgSignalMonitoredFence,
@@ -6311,26 +6323,20 @@ unsafe extern "system" fn dxgk_ddi_signal_monitored_fence(
         return NtStatus::INVALID_PARAMETER.raw();
     }
     // SAFETY: wrapper back-pointer stored at creation time; points at this adapter's live context
-    let ctx = unsafe { &mut *cw.adapter };
+    let ctx = unsafe { &*cw.adapter };
     // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &*args };
-    if !arg.monitored_fence_cpu_va.is_null() {
-        // SAFETY: monitored_fence_cpu_va was null-checked immediately above; volatile fence-value publication at the dxgkrnl-provided VA
-        unsafe {
-            core::ptr::write_volatile(
-                arg.monitored_fence_cpu_va.cast::<u64>(),
-                arg.monitored_fence_value,
-            );
-        }
+    let result = ctx.wddm_state.signal_monitored_fence_ddi(
+        arg.monitored_fence_gpu_va,
+        arg.monitored_fence_cpu_va as usize as u64,
+        arg.dma_buffer_gpu_va,
+        arg.dma_size,
+        arg.monitored_fence_value,
+    );
+    match result {
+        Ok(()) => NtStatus::SUCCESS.raw(),
+        Err(e) => NtStatus::from_nv_status(e.as_nv_status()).raw(),
     }
-    {
-        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
-        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        let _ = ctx
-            .wddm_state
-            .signal_monitored_fence(arg.monitored_fence_value);
-    }
-    NtStatus::SUCCESS.raw()
 }
 
 /// Private-data blob this driver attaches to dxgkrnl-created standard allocations (primary, shadow, staging,

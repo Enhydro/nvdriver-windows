@@ -20,7 +20,7 @@ ignored. Thresholds: >768 B WARN (`over_768`), >1024 B FAIL class
 (`over_1024`); `#[inline(never)]` boundaries are noted per function and
 block inline propagation into callers.
 
-Totals: 355 files scanned, 0 findings (0 baselined, 0 new, 0 stale baseline entries).
+Totals: 357 files scanned, 0 findings (0 baselined, 0 new, 0 stale baseline entries).
 
 | File | Line | Function | Kind | Estimate (B) | inline(never) | Contributors |
 |---|---|---|---|---:|---|
