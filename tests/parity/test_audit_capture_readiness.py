@@ -37,6 +37,12 @@ def write(root: Path, rel: str, text: str) -> Path:
     return path
 
 
+def write_dxgk_fixture(root: Path, text: str) -> None:
+    """Place the combined fixture in both the facade and the escape portion."""
+    write(root, "kernel-wddm/src/dxgk.rs", text)
+    write(root, "kernel-wddm/src/dxgk/escape.rs", text)
+
+
 DXGK_CLEAN = """\
 unsafe extern "system" fn dxgk_ddi_escape(_adapter: Pvoid, _args: Pvoid) -> NtStatusRaw {
     NtStatus::SUCCESS.raw()
@@ -110,7 +116,7 @@ def make_root(base: Path, *, clean_gates: bool) -> Path:
         dxgk = dxgk.replace('    #[test]\n    fn f4_kernel', '    #[test]\n    fn f4_kernel')
         abi_tests = abi_tests.replace('#[ignore = "F1"]\n', "")
         # Gate F7 is closed when the admin device uses the secure create.
-    write(base, "kernel-wddm/src/dxgk.rs", dxgk)
+    write_dxgk_fixture(base, dxgk)
     write(base, "kernel-wddm/src/admin.rs", "fn create() { IoCreateDeviceSecure(); }\n")
     write(base, "kernel-wddm/src/dxgk/kmdod/vsync.rs", VSYNC_DISPLAY_ONLY)
     write(base, "src/common/abi/tests/escape_security.rs", abi_tests)
@@ -203,7 +209,7 @@ class SyntheticTreeTests(unittest.TestCase):
             "let aligned = raw.saturating_add(0xfff) & !0xfff;",
             "let aligned = (raw + 0xfff) & !0xfff;",
         )
-        write(self.root, "kernel-wddm/src/dxgk.rs", dirty)
+        write_dxgk_fixture(self.root, dirty)
         report = self.audit()
         self.assertFalse(report["ok"])
         self.assertEqual(
@@ -221,7 +227,7 @@ class SyntheticTreeTests(unittest.TestCase):
 
         # Fix the sites: baseline becomes stale, still ok (shrink-only).
         clean = DXGK_CLEAN
-        write(self.root, "kernel-wddm/src/dxgk.rs", clean)
+        write_dxgk_fixture(self.root, clean)
         shrunk = self.audit()
         self.assertTrue(shrunk["ok"], shrunk["new_violations"])
         self.assertEqual(shrunk["totals"]["baseline_stale"], 3)
@@ -232,7 +238,7 @@ class SyntheticTreeTests(unittest.TestCase):
             "unsafe extern \"system\" fn dxgk_ddi_escape(_adapter: Pvoid, _args: Pvoid) -> NtStatusRaw {\n"
             "    core::ptr::copy_nonoverlapping(a as *const u8, b as *mut u8, 8);\n",
         )
-        write(self.root, "kernel-wddm/src/dxgk.rs", newer)
+        write_dxgk_fixture(self.root, newer)
         regressed = self.audit()
         self.assertFalse(regressed["ok"])
         self.assertEqual(kinds(regressed), ["escape_f1_raw_copy"])

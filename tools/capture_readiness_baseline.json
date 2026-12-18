@@ -1,58 +1,58 @@
 {
   "gaps": [
     {
-      "detail": "core::ptr::copy_nonoverlapping(",
+      "detail": "success_without_programming",
       "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_set_target_analog_copy_protection",
+      "kind": "analog_copy_protection_claim"
+    },
+    {
+      "detail": "core::ptr::copy_nonoverlapping(",
+      "file": "kernel-wddm/src/dxgk/escape.rs",
       "fn": "dxgk_ddi_escape",
       "kind": "escape_f1_raw_copy"
     },
     {
       "detail": "core::ptr::copy_nonoverlapping(#2",
-      "file": "kernel-wddm/src/dxgk.rs",
+      "file": "kernel-wddm/src/dxgk/escape.rs",
       "fn": "dxgk_ddi_escape",
       "kind": "escape_f1_raw_copy"
     },
     {
       "detail": "core::ptr::copy_nonoverlapping(#3",
-      "file": "kernel-wddm/src/dxgk.rs",
+      "file": "kernel-wddm/src/dxgk/escape.rs",
       "fn": "dxgk_ddi_escape",
       "kind": "escape_f1_raw_copy"
     },
     {
       "detail": "core::ptr::copy_nonoverlapping(#4",
-      "file": "kernel-wddm/src/dxgk.rs",
+      "file": "kernel-wddm/src/dxgk/escape.rs",
       "fn": "dxgk_ddi_escape",
       "kind": "escape_f1_raw_copy"
     },
     {
       "detail": "core::ptr::copy_nonoverlapping(eslice.as_ptr(), gr_uptr as *mut u8, bytes)",
-      "file": "kernel-wddm/src/dxgk.rs",
+      "file": "kernel-wddm/src/dxgk/escape.rs",
       "fn": "dxgk_ddi_escape",
       "kind": "escape_f1_raw_copy"
     },
     {
       "detail": "core::ptr::copy_nonoverlapping(gr_uptr as *const u8, eslice.as_mut_ptr(), bytes)",
-      "file": "kernel-wddm/src/dxgk.rs",
+      "file": "kernel-wddm/src/dxgk/escape.rs",
       "fn": "dxgk_ddi_escape",
       "kind": "escape_f1_raw_copy"
     },
     {
       "detail": "core::ptr::copy_nonoverlapping(params_uptr as *const u8, h.as_mut_ptr(), 16)",
-      "file": "kernel-wddm/src/dxgk.rs",
+      "file": "kernel-wddm/src/dxgk/escape.rs",
       "fn": "dxgk_ddi_escape",
       "kind": "escape_f1_raw_copy"
     },
     {
       "detail": "core::ptr::copy_nonoverlapping(params_uptr as *const u8, hdr16.as_mut_ptr(), 16)",
-      "file": "kernel-wddm/src/dxgk.rs",
+      "file": "kernel-wddm/src/dxgk/escape.rs",
       "fn": "dxgk_ddi_escape",
       "kind": "escape_f1_raw_copy"
-    },
-    {
-      "detail": "success_without_programming",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "fn": "dxgk_ddi_set_target_analog_copy_protection",
-      "kind": "analog_copy_protection_claim"
     },
     {
       "detail": "authenticated_true",

@@ -97,7 +97,7 @@ ADMIN_PLAIN_CREATE_RE = re.compile(r"\bIoCreateDevice\s*\(")
 
 # Escape F1/F4 inventory targets: (file, function names, family).
 ESCAPE_TARGETS = (
-    ("kernel-wddm/src/dxgk.rs", ("dxgk_ddi_escape",), "f1"),
+    ("kernel-wddm/src/dxgk/escape.rs", ("dxgk_ddi_escape",), "f1"),
     (
         "kernel-wddm/src/dxgk.rs",
         ("dxgk_ddi_create_allocation", "dxgk_ddi_open_allocation"),
@@ -109,7 +109,7 @@ ESCAPE_TARGETS = (
 ESCAPE_TEST_FILES = (
     "src/common/abi/tests/escape_security.rs",
     "src/nvidia/tests/escape_security.rs",
-    "kernel-wddm/src/dxgk.rs",
+    "kernel-wddm/src/dxgk/escape.rs",
 )
 
 # (finding kind, file, test function name) that must stay present.
@@ -136,12 +136,12 @@ EXPECTED_ESCAPE_TESTS = (
     ),
     (
         "escape_f4_test_missing",
-        "kernel-wddm/src/dxgk.rs",
+        "kernel-wddm/src/dxgk/escape.rs",
         "f4_kernel_alloc_round_must_not_overflow",
     ),
     (
         "escape_f5_test_missing",
-        "kernel-wddm/src/dxgk.rs",
+        "kernel-wddm/src/dxgk/escape.rs",
         "f5_kernel_segment_desc_ptr_must_be_validated",
     ),
     (
@@ -151,7 +151,7 @@ EXPECTED_ESCAPE_TESTS = (
     ),
     (
         "escape_f7_test_missing",
-        "kernel-wddm/src/dxgk.rs",
+        "kernel-wddm/src/dxgk/escape.rs",
         "f7_kernel_admin_create_must_require_privilege",
     ),
 )
