@@ -353,4 +353,13 @@ fn pure_module_contains_no_process_spawn_api() {
     let source = include_str!("driver_packages.rs");
     assert!(!source.contains("std::process::Command"));
     assert!(!source.contains("Command::new"));
+    let source = include_str!("driver_packages/inventory.rs");
+    assert!(!source.contains("std::process::Command"));
+    assert!(!source.contains("Command::new"));
+    let source = include_str!("driver_packages/plans.rs");
+    assert!(!source.contains("std::process::Command"));
+    assert!(!source.contains("Command::new"));
+    let source = include_str!("driver_packages/parse.rs");
+    assert!(!source.contains("std::process::Command"));
+    assert!(!source.contains("Command::new"));
 }
