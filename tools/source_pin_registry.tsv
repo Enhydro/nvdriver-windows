@@ -27,7 +27,7 @@ kernel-wddm/src/permit_io.rs	kernel-wddm/src/permit_io.rs
 kernel-wddm/src/vblank_chain.rs	kernel-wddm/src/vblank_chain.rs
 src/common/abi/src/escape_params.rs	src/common/abi/src/escape_params.rs
 src/common/abi/src/wddm.rs	src/common/abi/src/wddm.rs	src/common/abi/src/wddm/wire_helpers.rs,src/common/abi/src/wddm/versions.rs,src/common/abi/src/wddm/escape_envelope.rs,src/common/abi/src/wddm/escape_admin.rs,src/common/abi/src/wddm/escape_memory.rs,src/common/abi/src/wddm/query_codecs.rs,src/common/abi/src/wddm/nvml_codecs.rs
-src/common/abi/src/wddm_args.rs	src/common/abi/src/wddm_args.rs
+src/common/abi/src/wddm_args.rs	src/common/abi/src/wddm_args.rs	src/common/abi/src/wddm_args/display_args.rs,src/common/abi/src/wddm_args/allocation_args.rs,src/common/abi/src/wddm_args/paging_args.rs,src/common/abi/src/wddm_args/context_args.rs,src/common/abi/src/wddm_args/command_args.rs,src/common/abi/src/wddm_args/layout_proofs.rs
 src/nvidia/src/gpu/channel_alloc_model.rs	src/nvidia/src/gpu/channel_alloc_model.rs
 src/nvidia/src/gpu/display/edid.rs	src/nvidia/src/gpu/display/edid.rs
 src/nvidia/src/gpu/display/first_modeset_model.rs	src/nvidia/src/gpu/display/first_modeset_model.rs
