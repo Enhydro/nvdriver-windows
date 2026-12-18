@@ -239,7 +239,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `DdiSubmit` | `kernel-wddm/src/dxgk.rs:6729` | record |  |
 | `DestrCtx` | `kernel-wddm/src/dxgk.rs:6453` | record |  |
 | `DgkEsErr` | `kernel-wddm/src/dxgk.rs:7598` | record |  |
-| `DpcRuns` | `kernel-wddm/src/vblank_chain.rs:1042` | record |  |
+| `DpcRuns` | `kernel-wddm/src/vblank_chain.rs:1041` | record |  |
 | `DxgkInit` | `kernel-wddm/src/dxgk.rs:1844` | record |  |
 | `EnumCofn` | `kernel-wddm/src/dxgk.rs:3028` | record |  |
 | `Evo4a` | `kernel-wddm/src/gsp_session/ampere.rs:2816` | record | // This branch is before channel allocation and has no EVO method or RM write path. |
@@ -298,8 +298,8 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `EvoTyp` | `kernel-wddm/src/gsp_session/ampere.rs:2288` | record |  |
 | `EvoWinDg` | `kernel-wddm/src/gsp_session/ampere.rs:1932` | record | // Failure diagnostics: Core and this Window's control pages and the NvDisplay window mask/count registers. |
 | `FbSize` | `kernel-wddm/src/dxgk.rs:2106` | record |  |
-| `FlipTokI` | `kernel-wddm/src/vblank_chain.rs:1049` | record |  |
-| `FlipTokR` | `kernel-wddm/src/vblank_chain.rs:1056` | record |  |
+| `FlipTokI` | `kernel-wddm/src/vblank_chain.rs:1048` | record |  |
+| `FlipTokR` | `kernel-wddm/src/vblank_chain.rs:1055` | record |  |
 | `FlipVis` | `kernel-wddm/src/dxgk.rs:3467` | record |  |
 | `FlrBus` | `kernel-wddm/src/pci.rs:299` | record |  |
 | `FlrDone` | `kernel-wddm/src/pci.rs:364` | record |  |
@@ -431,7 +431,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `HwTsg` | `kernel-wddm/src/hw_exec.rs:1492` | record |  |
 | `HwVaAl` | `kernel-wddm/src/hw_exec.rs:1340` | record |  |
 | `HwVaPd` | `kernel-wddm/src/hw_exec.rs:1378` | record |  |
-| `HwVblank` | `kernel-wddm/src/vblank_chain.rs:1035` | record |  |
+| `HwVblank` | `kernel-wddm/src/vblank_chain.rs:1034` | record |  |
 | `IndChild` | `kernel-wddm/src/dxgk.rs:4608` | record |  |
 | `IsSupVPn` | `kernel-wddm/src/dxgk.rs:2922` | record |  |
 | `KdAdpCap` | `kernel-wddm/src/dxgk.rs:4523` | record |  |
@@ -490,7 +490,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `QAI` | `kernel-wddm/src/dxgk.rs:4636` | record |  |
 | `QDevDesc` | `kernel-wddm/src/dxgk.rs:2893` | record |  |
 | `QcfC` | `kernel-wddm/src/dxgk.rs:8166` | record |  |
-| `QcfFlip` | `kernel-wddm/src/vblank_chain.rs:1628` | record |  |
+| `QcfFlip` | `kernel-wddm/src/vblank_chain.rs:1627` | record |  |
 | `QcsC` | `kernel-wddm/src/dxgk.rs:2835` | record |  |
 | `QryConnC` | `kernel-wddm/src/dxgk.rs:8766` | record |  |
 | `RecMonM` | `kernel-wddm/src/dxgk.rs:3011` | record |  |
