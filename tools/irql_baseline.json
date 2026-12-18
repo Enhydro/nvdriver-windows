@@ -33,73 +33,13 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_create_context",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_create_device",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_create_hw_context",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_create_hw_queue",
       "kind": "missing_irql_doc"
     },
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_create_process",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_describe_allocation",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_destroy_allocation",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_destroy_context",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_destroy_device",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_destroy_hw_context",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_destroy_hw_queue",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_destroy_process",
       "kind": "missing_irql_doc"
     },
     {
@@ -112,12 +52,6 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_get_scan_line",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_get_standard_allocation_driver_data",
       "kind": "missing_irql_doc"
     },
     {
@@ -268,6 +202,72 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk/adapter_info.rs",
       "handler": "dxgk_ddi_query_vid_pn_hw_capability",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/allocation.rs",
+      "handler": "dxgk_ddi_create_context",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/allocation.rs",
+      "handler": "dxgk_ddi_create_device",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/allocation.rs",
+      "handler": "dxgk_ddi_create_hw_context",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/allocation.rs",
+      "handler": "dxgk_ddi_create_process",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/allocation.rs",
+      "handler": "dxgk_ddi_describe_allocation",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/allocation.rs",
+      "handler": "dxgk_ddi_destroy_allocation",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/allocation.rs",
+      "handler": "dxgk_ddi_destroy_context",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/allocation.rs",
+      "handler": "dxgk_ddi_destroy_device",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/allocation.rs",
+      "handler": "dxgk_ddi_destroy_hw_context",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/allocation.rs",
+      "handler": "dxgk_ddi_destroy_process",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/allocation.rs",
+      "handler": "dxgk_ddi_get_standard_allocation_driver_data",
       "kind": "missing_irql_doc"
     },
     {
