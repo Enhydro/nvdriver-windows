@@ -9,27 +9,6 @@
     },
     {
       "detail": "handler returns SUCCESS with no substantive calls",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_patch",
-      "kind": "stub_success_no_signal",
-      "via": "dxgk_ddi_patch"
-    },
-    {
-      "detail": "handler returns SUCCESS with no substantive calls",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_release_swizzling_range",
-      "kind": "stub_success_no_signal",
-      "via": "dxgk_ddi_release_swizzling_range"
-    },
-    {
-      "detail": "while loop in schedule_and_init_gr0_siblings",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_set_root_page_table",
-      "kind": "unbounded_loop",
-      "via": "schedule_and_init_gr0_siblings"
-    },
-    {
-      "detail": "handler returns SUCCESS with no substantive calls",
       "file": "kernel-wddm/src/dxgk/display.rs",
       "handler": "dxgk_ddi_set_target_analog_copy_protection",
       "kind": "stub_success_no_signal",
@@ -83,6 +62,27 @@
       "handler": "dxgk_ddi_start_device",
       "kind": "large_delay",
       "via": "try_function_level_reset"
+    },
+    {
+      "detail": "handler returns SUCCESS with no substantive calls",
+      "file": "kernel-wddm/src/dxgk/paging.rs",
+      "handler": "dxgk_ddi_patch",
+      "kind": "stub_success_no_signal",
+      "via": "dxgk_ddi_patch"
+    },
+    {
+      "detail": "handler returns SUCCESS with no substantive calls",
+      "file": "kernel-wddm/src/dxgk/paging.rs",
+      "handler": "dxgk_ddi_release_swizzling_range",
+      "kind": "stub_success_no_signal",
+      "via": "dxgk_ddi_release_swizzling_range"
+    },
+    {
+      "detail": "while loop in schedule_and_init_gr0_siblings",
+      "file": "kernel-wddm/src/dxgk/paging.rs",
+      "handler": "dxgk_ddi_set_root_page_table",
+      "kind": "unbounded_loop",
+      "via": "schedule_and_init_gr0_siblings"
     },
     {
       "detail": "KeWaitForSingleObject NULL timeout",

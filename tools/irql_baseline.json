@@ -9,12 +9,6 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_acquire_swizzling_range",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_commit_vid_pn",
       "kind": "missing_irql_doc"
     },
@@ -63,18 +57,6 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_map_cpu_host_aperture",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_patch",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_present",
       "kind": "missing_irql_doc"
     },
@@ -99,19 +81,7 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_release_swizzling_range",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_reset_hw_engine",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_set_root_page_table",
       "kind": "missing_irql_doc"
     },
     {
@@ -148,12 +118,6 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_submit_command_virtual",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_unmap_cpu_host_aperture",
       "kind": "missing_irql_doc"
     },
     {
@@ -394,6 +358,42 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk/lifecycle.rs",
       "handler": "dxgk_ddi_stop_device_and_release_post_display_ownership",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/paging.rs",
+      "handler": "dxgk_ddi_acquire_swizzling_range",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/paging.rs",
+      "handler": "dxgk_ddi_map_cpu_host_aperture",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/paging.rs",
+      "handler": "dxgk_ddi_patch",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/paging.rs",
+      "handler": "dxgk_ddi_release_swizzling_range",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/paging.rs",
+      "handler": "dxgk_ddi_set_root_page_table",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/paging.rs",
+      "handler": "dxgk_ddi_unmap_cpu_host_aperture",
       "kind": "missing_irql_doc"
     },
     {
