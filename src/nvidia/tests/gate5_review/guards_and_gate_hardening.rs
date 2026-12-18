@@ -1,0 +1,540 @@
+// ---------------------------------------------------------------------------
+// Guards (verified correct against the open references; must stay green).
+// ---------------------------------------------------------------------------
+
+/// Every Ampere Core method the encoder emits is the clc67d.h method of the
+/// same name: SOR_SET_CONTROL(a) 0x300+a*0x20 (clc67d.h:299),
+/// WINDOW_SET_CONTROL(a) 0x1000+a*0x80 (:351), WINDOW_SET_WINDOW_FORMAT_USAGE_BOUNDS
+/// 0x1004 (:364), WINDOW_SET_WINDOW_USAGE_BOUNDS 0x1010 (:471),
+/// HEAD_SET_DISPLAY_ID(a,0) 0x2020 (:735), HEAD_SET_CONTROL_OUTPUT_RESOURCE 0x2004
+/// (:504), HEAD_SET_CONTROL 0x2008 (:565), HEAD_SET_RASTER_* 0x2064..0x2070
+/// (:829-838), HEAD_SET_PIXEL_CLOCK_FREQUENCY 0x200c (:691), _CONFIGURATION
+/// 0x201c (:725), _FREQUENCY_MAX 0x2028 (:737), HEAD_SET_CONTROL_OUTPUT_SCALER
+/// 0x2014 (:698), HEAD_SET_VIEWPORT_* 0x2048/0x204c/0x2058/0x205c (:817-826),
+/// UPDATE 0x200 (:80).
+#[test]
+fn guard_core_method_offsets_match_clc67d() {
+    for head in 0..4u8 {
+        let mut out = [0u32; 44];
+        let n = encode_core_modeset(&mut out, &ampere_core(head, 0, 1)).unwrap();
+        assert_eq!(n, 40);
+        let h = 0x2000 + u32::from(head) * 0x400;
+        let want = [
+            0x300 + 0x20,
+            0x1000,
+            0x1004,
+            0x1010,
+            h + 0x020,
+            h + 0x004,
+            h + 0x008,
+            h + 0x064,
+            h + 0x068,
+            h + 0x06c,
+            h + 0x070,
+            h + 0x00c,
+            h + 0x01c,
+            h + 0x028,
+            h + 0x014,
+            h + 0x048,
+            h + 0x04c,
+            h + 0x058,
+            h + 0x05c,
+            0x200,
+        ];
+        assert_eq!(methods(&out[..n]), want.to_vec(), "head {head}");
+        for pair in out[..n].chunks(2) {
+            assert_eq!(count_of(pair[0]), 1, "single-dword method headers");
+            assert_eq!(pair[0] >> 29, 0, "NVC67D_DMA_OPCODE_METHOD (clc67d.h:59)");
+        }
+    }
+}
+
+/// NVC67D_DMA_METHOD_OFFSET is 13:2 (clc67d.h:65): no Ampere Core method may
+/// exceed 0x3ffc or its header silently aliases another method. The encoder
+/// masks with 0xfffc, so this pins the reachable range instead.
+#[test]
+fn guard_core_methods_fit_c67d_offset_field() {
+    for head in 0..8u8 {
+        for window in 0..8u8 {
+            let mut out = [0u32; 44];
+            let n = encode_core_modeset(&mut out, &ampere_core(head, window, 0)).unwrap();
+            for pair in out[..n].chunks(2) {
+                assert_eq!(
+                    pair[0] & 0xfffc,
+                    pair[0] & 0x3ffc,
+                    "head {head} win {window}"
+                );
+            }
+        }
+    }
+}
+
+/// C67E window methods: SET_PRESENT_CONTROL 0x308 (clc67e.h:279), SET_SIZE
+/// 0x224 (:126), SET_SIZE_IN 0x298 (:186), SET_SIZE_OUT 0x2a4 (:189),
+/// SET_STORAGE 0x228 (:129), SET_PARAMS 0x22c (:137) with FORMAT_X8R8G8B8 0xE6
+/// (:145), SET_PLANAR_STORAGE(0) 0x230 (:175), SET_CONTEXT_DMA_ISO(0) 0x240
+/// (:179), SET_OFFSET(0) 0x260 (:181, address >> 8 as nouveau wndwc37e.c),
+/// UPDATE 0x200 (:53).
+#[test]
+fn guard_window_method_offsets_match_clc67e() {
+    let s = XrgbSurface {
+        width: 1920,
+        height: 1080,
+        crop_width: 1920,
+        crop_height: 1080,
+        output_width: 1920,
+        output_height: 1080,
+        pitch_bytes: 7680,
+        control: 0,
+        update_flags: 1,
+    };
+    let mut out = [0u32; 20];
+    let n = encode_window_flip_pre_blackwell(&mut out, &s, 0xbeef_0001, 0x1_0000).unwrap();
+    assert_eq!(
+        methods(&out[..n]),
+        vec![0x308, 0x224, 0x298, 0x2a4, 0x228, 0x22c, 0x230, 0x240, 0x260, 0x200]
+    );
+    assert_eq!(out[11], 0xe6);
+    assert_eq!(
+        out[13],
+        7680 / 64,
+        "SET_PLANAR_STORAGE_PITCH 12:0 in 64 B units"
+    );
+    assert_eq!(out[17], 0x100, "SET_OFFSET_ORIGIN = byte offset >> 8");
+}
+
+/// Raster for the canonical 1080p60 DTD equals nouveau head.c:298-306
+/// (synce = sync_end - sync_start - 1, blanke = total - sync_start - 1,
+/// blanks = blanke + active) used by headc57d_mode.
+#[test]
+fn guard_raster_1080p60_matches_nouveau_formulas() {
+    let mut edid = [0u8; 128];
+    canonical_panel_edid(&mut edid);
+    let m = FirstDpMode::from_edid(
+        &edid,
+        TrainedDpLink {
+            rate: DpRate::Hbr2,
+            lanes: 1,
+        },
+    )
+    .unwrap();
+    // CTA-861 1080p60: hsync 2008..2052, vsync 1084..1089, total 2200x1125.
+    let t = m.timing;
+    assert_eq!((t.total_width, t.total_height), (2200, 1125));
+    assert_eq!(
+        (t.h_sync_end, t.v_sync_end),
+        (2052 - 2008 - 1, 1089 - 1084 - 1)
+    );
+    assert_eq!(
+        (t.h_blank_end, t.v_blank_end),
+        (2200 - 2008 - 1, 1125 - 1084 - 1)
+    );
+    assert_eq!(
+        (t.h_blank_start, t.v_blank_start),
+        (2200 - 2008 - 1 + 1920, 1125 - 1084 - 1 + 1080)
+    );
+    assert!(!m.hsync_negative && !m.vsync_negative);
+}
+
+/// NV2080_CTRL_INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER_PARAMS (ctrl2080internal.h:1403-1414:
+/// subDeviceId at +48, 56 B) and NV50VAIO_CHANNELDMA_ALLOCATION_PARAMETERS
+/// (nvos.h:2885-2902: subDeviceId at +32, 40 B): the KMD writes the right offsets.
+#[test]
+fn guard_display_channel_param_offsets() {
+    assert!(ampere_rs().contains("let mut pb = [0u8; 56];"));
+    assert!(ampere_rs().contains("pb[48..52].copy_from_slice(&1u32.to_le_bytes()); // subDeviceId"));
+    assert!(ampere_rs().contains("let mut cp = [0u8; 40];"));
+    assert!(ampere_rs().contains("cp[32..36].copy_from_slice(&1u32.to_le_bytes());"));
+}
+
+#[test]
+fn guard_hw_gate_denies_without_opt_in() {
+    let r = evaluate_gate(&GateInputs {
+        opt_in_present: false,
+        boot_kicks: 0,
+        prev_boot_abrupt: false,
+        ack_crash: false,
+        requested_gate: 0,
+    });
+    assert_eq!(r.decision, GateDecision::Deny(DenyReason::NoOptIn));
+}
+
+// ---------------------------------------------------------------------------
+// Gate hardening regression tests.
+// ---------------------------------------------------------------------------
+
+/// D1. `pbTargetAperture` must be PHYS_PCI_COHERENT = 3 for a snooped sysmem
+/// push buffer: enum `{IOVA, PHYS_NVM, PHYS_PCI, PHYS_PCI_COHERENT}`
+/// (g_kern_disp_nvoc.h:1291-1298), selected for ADDR_SYSMEM + cacheSnoop
+/// (kern_disp_0300.c:416-419; nouveau r570/disp.c:51-54). The KMD writes 2
+/// (PHYS_PCI, non-snooped) while the buffer is MmCached (dma.rs:34).
+#[test]
+fn d1_pb_target_aperture_is_phys_pci_coherent() {
+    let mut sites = 0;
+    for line in ampere_rs().lines() {
+        if let Some(i) = line.find("pb[40..44].copy_from_slice(&") {
+            sites += 1;
+            let v = &line[i + "pb[40..44].copy_from_slice(&".len()..];
+            assert!(
+                v.starts_with("3u32"),
+                "pbTargetAperture site: {}",
+                line.trim()
+            );
+        }
+    }
+    assert!(sites >= 1);
+}
+
+/// D2. Gate 9 is retired. Its legacy Core/Window channel path is removed;
+/// digit 4 retains its distinct legacy bare-UPDATE selector meaning.
+#[test]
+fn d2_gate9_legacy_update_path_is_closed() {
+    assert_eq!(action_for_gate(9), EvoGateAction::LegacyExperimentDenied);
+    assert_eq!(action_for_gate(4), EvoGateAction::LegacyBareUpdate);
+    assert!(!ampere_rs().contains("ampere_core_channel_legacy"));
+    assert!(!ampere_rs().contains("ampere_core_push_probe"));
+    assert!(!ampere_rs().contains("ampere_window_channel"));
+}
+
+/// D9/K1. The shared hw_gate denial must precede every selector-controlled
+/// allocation and method submission; the current KMD has no persisted opt-in.
+#[test]
+fn d9_hw_gate_denies_before_selector_mutations() {
+    let probe = source_fn_body(ampere_rs(), "ampere_display_probe");
+    let permit = probe.find("evo_mutation_permit(gate)").unwrap();
+    let denied_return = probe.find("if experimental && !mutation_allowed").unwrap();
+    let alloc = probe.find("ampere_display_instance_memory_setup").unwrap();
+    let gated_calls = probe.find("self.ampere_evo_gates(").unwrap();
+    assert!(permit < denied_return);
+    assert!(denied_return < alloc);
+    assert!(denied_return < gated_calls);
+    assert!(ampere_rs().contains("opt_in_present: false"));
+    assert!(ampere_rs().contains("evaluate_gate(&GateInputs"));
+    // K5: single-predicate delegation — the G5 permit now decides via
+    // PresentGate::consult_gate6 (owned state), not a second kernel-side
+    // evaluate_gate5 construction.
+    assert!(ampere_rs().contains("consult_gate6("));
+}
+
+/// X6. Gate 4 remains the legacy selector; future G5 uses its own exact-token
+/// file and is diagnostic-only until an executor and permit are reviewed.
+#[test]
+fn x6_gate5_selector_is_a_distinct_deny_only_namespace() {
+    assert_eq!(action_for_gate(4), EvoGateAction::LegacyBareUpdate);
+    assert_eq!(action_for_gate(5), EvoGateAction::DpTrainingDenied);
+    assert!(ampere_rs().contains("nvwin_evo_gate.txt"));
+    assert!(ampere_rs().contains("nvwin_g5_stage.txt"));
+    assert!(ampere_rs().contains("Gate5Selector::RmOnly"));
+    assert!(ampere_rs().contains("Gate5Selector::FullModeset"));
+    assert!(ampere_rs().contains("struct G5MutationPermit"));
+    // T-a step 3b changed the signature to take the PresentGate permit;
+    // match the prefix, not the old no-arg form (the deny-only body is
+    // still checked by the audit).
+    assert!(ampere_rs().contains("fn gate5_deny_dispatch("));
+    assert!(!ampere_rs().contains("ampere_gate5_dispatch"));
+}
+
+/// G5-7d Z1. G5 stage 1/2 progress is a separate state machine; the
+/// legacy `boot_kicks` counter cannot make stage 1 appear out of order.
+#[test]
+fn z1_gate5_permit_uses_independent_stage_progress() {
+    use nv_win_core::hw_gate::{evaluate_gate5, Gate5Inputs, Gate5Stage};
+
+    let rm = Gate5Inputs {
+        opt_in_present: true,
+        lock_clear: true,
+        previous_boot_abrupt: false,
+        crash_acknowledged: false,
+        completed_stage: 0,
+        attempted_this_load: false,
+        requested_stage: Gate5Stage::RmOnly,
+    };
+    assert_eq!(evaluate_gate5(&rm), GateDecision::Allow);
+    assert_eq!(
+        evaluate_gate5(&Gate5Inputs {
+            requested_stage: Gate5Stage::FullModeset,
+            ..rm
+        }),
+        GateDecision::Deny(DenyReason::OutOfOrder)
+    );
+    assert_eq!(
+        evaluate_gate5(&Gate5Inputs {
+            completed_stage: 1,
+            requested_stage: Gate5Stage::FullModeset,
+            ..rm
+        }),
+        GateDecision::Allow
+    );
+    // K5: kernel permit delegates to the single gate-6 predicate.
+    assert!(ampere_rs().contains("consult_gate6("));
+    assert!(!ampere_rs().contains("decision: hw_gate_decision(requested_gate)"));
+}
+
+/// K5 follow-up: the kernel G5 permit delegates to the single gate-6
+/// predicate with an exact stage mapping, and that predicate denies by
+/// default (no opt-in / wrong authorized stage / stale epoch).
+#[test]
+fn k5_gate6_mapping_and_deny_default_pinned() {
+    use nv_win_core::hw_gate::{evaluate_gate6, Gate6Inputs, Gate6Stage};
+
+    assert_eq!(Gate6Stage::StaticScanout.code(), 1);
+    assert_eq!(Gate6Stage::FlipChain.code(), 2);
+    assert_eq!(Gate6Stage::CursorGammaModeset.code(), 3);
+    assert_eq!(Gate6Stage::Lifecycle.code(), 4);
+    // Kernel mapping pins (K5, G5-7 mutation-verified): exact arm text —
+    // swapping the two arms must fail this test.
+    assert!(ampere_rs().contains("Gate5Selector::RmOnly => Gate6Stage::StaticScanout"));
+    assert!(ampere_rs().contains("Gate5Selector::FullModeset => Gate6Stage::FlipChain"));
+    // Deny-default construction pin (FLIP-6 reshape): consult_gate6
+    // delegates to the single owned OptInState whose fresh/absent-store
+    // power-on state denies; no hardwired true literal reaches the consult.
+    let start = present_gate_rs().find("pub fn consult_gate6").unwrap();
+    let rest = &present_gate_rs()[start..];
+    let end = rest.find("\n    pub fn").unwrap_or(rest.len());
+    let consult_body = &rest[..end];
+    assert!(consult_body.contains("self.optin.consult_gate6(requested)"));
+    assert!(!consult_body.contains("opt_in_present: false"));
+    assert!(!consult_body.contains("opt_in_present: true"));
+    // Core OptInState power-on default is deny and owns the consult.
+    assert!(optin_state_rs().contains("pub const fn new() -> Self"));
+    assert!(optin_state_rs().contains("opt_in_present: false,"));
+    assert!(optin_state_rs().contains("evaluate_gate6(&Gate6Inputs"));
+    let fresh = nv_win_core::optin_state::OptInState::new();
+    assert!(!fresh.opt_in_present());
+    assert!(!fresh.lock_clear());
+    assert_eq!(fresh.completed_stage(), 0);
+    assert_eq!(
+        fresh.consult_gate6(Gate6Stage::StaticScanout),
+        GateDecision::Deny(DenyReason::NoOptIn)
+    );
+
+    let base = Gate6Inputs {
+        opt_in_present: false,
+        lock_clear: true,
+        previous_boot_abrupt: false,
+        crash_acknowledged: false,
+        authorized_stage: Gate6Stage::StaticScanout.code(),
+        permit_epoch: 0,
+        current_epoch: 0,
+        requested_stage: Gate6Stage::StaticScanout,
+    };
+    assert_eq!(
+        evaluate_gate6(&base),
+        GateDecision::Deny(DenyReason::NoOptIn)
+    );
+    let wrong_stage = Gate6Inputs {
+        opt_in_present: true,
+        authorized_stage: Gate6Stage::FlipChain.code(),
+        ..base
+    };
+    assert_eq!(
+        evaluate_gate6(&wrong_stage),
+        GateDecision::Deny(DenyReason::OutOfOrder)
+    );
+    let stale_epoch = Gate6Inputs {
+        opt_in_present: true,
+        permit_epoch: 0,
+        current_epoch: 1,
+        ..base
+    };
+    assert_eq!(
+        evaluate_gate6(&stale_epoch),
+        GateDecision::Deny(DenyReason::OutOfOrder)
+    );
+}
+
+/// PE stack bound: frame-critical vblank/drain constructors and steps
+/// must stay outlined so by-value batch/state temps cannot re-enter
+/// caller frames (Windows PE gate caught 2488 B DriverEntry-attributed
+/// frames on the pre-fix build). Authoritative check remains the
+/// Windows PE gate; Linux asm guard: tools/check_driverentry_frames.py.
+#[test]
+fn frame_critical_vblank_fns_stay_outlined() {
+    // Each frame-critical fn must carry #[inline(never)] within the few
+    // lines above its signature. The init_* helpers intentionally interpose
+    // `// SAFETY:` lines between the attribute and the fn (unsafe-audit
+    // adjacency), so this is a proximity pin, not an exact-adjacency pin.
+    let lines: Vec<&str> = vblank_rs().lines().collect();
+    for sig in [
+        "pub unsafe fn init_in_place",
+        "unsafe fn init_chain_field",
+        "unsafe fn init_flip_field",
+        "unsafe fn init_batch_scratch_field",
+        "pub fn isr_claim_and_notify(",
+        "pub fn drain_to_notify(",
+        "fn drain_one(",
+        "fn feed_flip_chain(",
+        "fn drain_flip_count(",
+        "pub fn stop_vblank(",
+        "pub fn tdr_reset(",
+    ] {
+        let idx = lines
+            .iter()
+            .position(|l| l.contains(sig))
+            .unwrap_or_else(|| panic!("missing fn: {sig}"));
+        let outlined = lines[idx.saturating_sub(6)..idx]
+            .iter()
+            .any(|l| l.contains("#[inline(never)]"));
+        assert!(outlined, "missing outline pin above: {sig}");
+    }
+    for needle in ["pub fn on_hardware_vblank_into(", "pub fn drain_into("] {
+        assert!(
+            flip_chain_rs().contains(needle),
+            "missing into-variant: {needle}"
+        );
+    }
+}
+
+/// D3. The gate-4a slot is deny-by-default, yet `run_gate_ladder` only records
+/// that decision and still runs the Mutating DP steps (DPCD 0x600 power,
+/// DPCD 0x100/0x101 writes, `DP_CTRL`) with no opt-in.
+#[test]
+#[ignore = "G5-7 D3 (legacy run_gate_ladder rehearsal, not the e2e path; see Y1): gate-4a mutating DP steps run while hw_gate denies"]
+fn d3_gate4a_training_requires_hw_gate_allow() {
+    let cfg = ModesetConfig::panel_default();
+    assert!(!cfg.opt_in_present);
+    let ladder = run_gate_ladder(&cfg, &ScriptedSink::success());
+    assert!(ladder.gate4a_default_deny);
+    let t = &ladder.gate4a.trace;
+    let mutating: Vec<String> = (0..t.len)
+        .filter_map(|i| t.get(i))
+        .filter(|s| s.tag == StepTag::Mutating)
+        .map(|s| format!("{:?}", s.action))
+        .collect();
+    assert!(
+        mutating.is_empty(),
+        "mutating steps without opt-in: {mutating:?}"
+    );
+}
+
+/// D4. The legacy rehearsal must route through G5-2, which emits
+/// HEAD_SET_HEAD_USAGE_BOUNDS (clc67d.h:745; nouveau headc57d.c:238-243).
+#[test]
+fn d4_core_modeset_emits_head_usage_bounds() {
+    let (_, core, _) = rehearsal_words();
+    let pairs = core.as_chunks::<2>().0;
+    assert!(pairs
+        .iter()
+        .any(|p| p[0] & 0x3ffc == 0x2030 && p[1] == 1 << 12));
+}
+
+/// D5. The legacy rehearsal uses G5-2's active fetch bound and defined RGB
+/// format mask (clc67d.h:364-415,471-487; NVKMS nvkms-evo3.h:46-55).
+#[test]
+fn d5_model_window_usage_bounds_cover_active_width() {
+    let (_, core, _) = rehearsal_words();
+    let pairs = core.as_chunks::<2>().0;
+    assert!(pairs
+        .iter()
+        .any(|p| p[0] & 0x3ffc == 0x1004 && p[1] == 1 << 2));
+    assert!(pairs
+        .iter()
+        .any(|p| p[0] & 0x3ffc == 0x1010 && p[1] == 0x0010_0796));
+}
+
+/// W1. G5-2 emits the complete C67E image/CSC/composition/notifier setup,
+/// rather than relying on reset or previous Window state.
+#[test]
+fn w1_window_packet_sets_point_csc_composition_and_notifier() {
+    let (_, _, window) = rehearsal_words();
+    let methods = methods(&window);
+    for required in [
+        0x0290, 0x0400, 0x0414, 0x0428, 0x02ec, 0x0240, 0x021c, 0x0220, 0x0308, 0x0444, 0x0338,
+        0x0218,
+    ] {
+        assert!(
+            methods.contains(&required),
+            "missing C67E method {required:#x}"
+        );
+    }
+    assert_eq!(value_of(&window, 0x0400), Some(1 << 16));
+    assert_eq!(value_of(&window, 0x0414), Some(1 << 16));
+    assert_eq!(value_of(&window, 0x0428), Some(1 << 16));
+    assert_eq!(value_of(&window, 0x02ec), Some(1 << 16));
+    assert_eq!(value_of(&window, 0x0444), Some(0));
+    assert_eq!(value_of(&window, 0x0338), Some(0));
+    assert_eq!(value_of(&window, 0x0218), Some(0));
+}
+
+/// D6. An out-of-range head must fail closed before G5-2 encodes a route.
+#[test]
+fn d6_invalid_head_fails_closed() {
+    let mut cfg = ModesetConfig::panel_opted_in();
+    cfg.head = 0x100;
+    let rep = run_modeset(&cfg, &ScriptedSink::success());
+    assert!(!rep.complete(), "head 0x100 completed a modeset");
+}
+
+/// D7. Under GSP-RM, link training is one RM `DP_CTRL` per LTTPR target
+/// (nouveau r535/disp.c:958-1032 replaces the manual nvkm_dp_train_cr/eq of
+/// nvkm/engine/disp/dp.c:229-361). The plan writes DPCD 0x100/0x101 itself,
+/// then `DP_CTRL`, then manual CR/EQ loops driven over AUX, i.e. a second
+/// training on top of RM's.
+#[test]
+#[ignore = "G5-7 D7 (dp_train_sequence still emits manual CR/EQ; e2e uses it only as a config ladder, G5-3b is RM-only): manual AUX CR/EQ mixed with RM DP_CTRL training"]
+fn d7_rm_dp_ctrl_training_not_mixed_with_manual_aux_training() {
+    let plan = dp_train_sequence(&TrainInputs {
+        subdevice: 0,
+        display_id: 0x800,
+        pixel_clock_khz: 148_500,
+        bpp: 24,
+        caps: LinkCaps {
+            max_rate: LinkRate::Hbr3,
+            max_lanes: 4,
+            fec: false,
+        },
+    })
+    .unwrap();
+    let steps: Vec<TrainStep> = plan.steps[..plan.len].iter().flatten().copied().collect();
+    assert!(steps
+        .iter()
+        .any(|s| matches!(s, TrainStep::DpCtrlSetLink { .. })));
+    assert!(!steps.iter().any(|s| matches!(
+        s,
+        TrainStep::AuxWriteLinkConfig { .. }
+            | TrainStep::ClockRecovery { .. }
+            | TrainStep::ChannelEq { .. }
+    )));
+}
+
+/// D8. With no head active after reset, nouveau acquires an OR with
+/// `NV0073_CTRL_CMD_DFP_ASSIGN_SOR` (0x731152, ctrl0073dfp.h:602; nouveau
+/// r535/disp.c:683-725) before training, and programs the SST stream with
+/// `NV0073_CTRL_CMD_DP_CONFIG_STREAM` (0x731362, ctrl0073dp.h:1473; nouveau
+/// r535/disp.c:444-470). The rehearsal does neither and hardcodes `sor: 0`.
+#[test]
+#[ignore = "G5-7 D8 (legacy run_modeset trace; fixed in G5-3b plan, see X2/X8): no DFP_ASSIGN_SOR / DP_CONFIG_STREAM in the legacy rehearsal"]
+fn d8_modeset_assigns_sor_and_configures_sst_stream() {
+    let rep = run_modeset(&ModesetConfig::panel_opted_in(), &ScriptedSink::success());
+    assert!(rep.complete());
+    let actions = trace_actions(&rep.trace);
+    assert!(
+        actions.iter().any(|a| a.contains("AssignSor")),
+        "{actions:?}"
+    );
+    assert!(
+        actions.iter().any(|a| a.contains("ConfigStream")),
+        "{actions:?}"
+    );
+}
+
+/// D9. With no opt-in the gate denies, but `run_modeset` has already run every
+/// Mutating step before `HwGate`: DP training and the EVO allocation prefix
+/// (push-buffer registration + Core/Window channel alloc, which on hardware
+/// reset the firmware window and blanked the monitor, ampere.rs:30-31 run #84).
+#[test]
+#[ignore = "G5-7 D9 (legacy run_modeset; same inversion in run_full_ladder_e2e, see Y1): mutating DP + EVO channel alloc run before the hw_gate decision"]
+fn d9_no_mutating_step_before_gate_decision() {
+    let rep = run_modeset(&ModesetConfig::panel_default(), &ScriptedSink::success());
+    assert!(!rep.complete());
+    let t = &rep.trace;
+    let mutating: Vec<String> = (0..t.len)
+        .filter_map(|i| t.get(i))
+        .filter(|s| s.tag == StepTag::Mutating)
+        .map(|s| format!("{:?}", s.action))
+        .collect();
+    assert!(
+        mutating.is_empty(),
+        "mutating steps before deny: {mutating:?}"
+    );
+}
