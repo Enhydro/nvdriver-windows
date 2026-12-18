@@ -2,7 +2,7 @@
   "gaps": [
     {
       "detail": "success_without_programming",
-      "file": "kernel-wddm/src/dxgk.rs",
+      "file": "kernel-wddm/src/dxgk/display.rs",
       "fn": "dxgk_ddi_set_target_analog_copy_protection",
       "kind": "analog_copy_protection_claim"
     },

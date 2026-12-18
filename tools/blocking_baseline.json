@@ -30,14 +30,14 @@
     },
     {
       "detail": "handler returns SUCCESS with no substantive calls",
-      "file": "kernel-wddm/src/dxgk.rs",
+      "file": "kernel-wddm/src/dxgk/display.rs",
       "handler": "dxgk_ddi_set_target_analog_copy_protection",
       "kind": "stub_success_no_signal",
       "via": "dxgk_ddi_set_target_analog_copy_protection"
     },
     {
       "detail": "handler returns SUCCESS with no substantive calls",
-      "file": "kernel-wddm/src/dxgk.rs",
+      "file": "kernel-wddm/src/dxgk/display.rs",
       "handler": "dxgk_ddi_set_target_content_type",
       "kind": "stub_success_no_signal",
       "via": "dxgk_ddi_set_target_content_type"

@@ -177,37 +177,7 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_set_palette",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_set_pointer_position",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_set_pointer_shape",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_set_root_page_table",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_set_target_content_type",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_set_timings_from_vid_pn",
       "kind": "missing_irql_doc"
     },
     {
@@ -298,6 +268,36 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk/adapter_info.rs",
       "handler": "dxgk_ddi_query_vid_pn_hw_capability",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/display.rs",
+      "handler": "dxgk_ddi_set_palette",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/display.rs",
+      "handler": "dxgk_ddi_set_pointer_position",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/display.rs",
+      "handler": "dxgk_ddi_set_pointer_shape",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/display.rs",
+      "handler": "dxgk_ddi_set_target_content_type",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/display.rs",
+      "handler": "dxgk_ddi_set_timings_from_vid_pn",
       "kind": "missing_irql_doc"
     },
     {
