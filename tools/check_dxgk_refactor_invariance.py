@@ -7,8 +7,10 @@ fails on any change to:
 
 1. the exported DDI symbol set (`dxgk_ddi_*` definitions, the
    `DriverInitializationData` DDI fields, their slot wiring, and the
-   compile-time slot offsets), plus every named item's visibility
-   (`pub` / `pub(crate)` / `pub(super)` / `pub(in ...)` / `private`);
+   compile-time slot offsets), plus every named item's visibility.
+   `pub` and `pub(crate)` stay exact (no widening/narrowing); module-internal
+   `private` / `pub(super)` / `pub(in crate::dxgk)` may relocate between
+   dxgk-owned files when a portion needs parent/sibling access;
 2. total covered + uncovered `unsafe` sites (reuses
    `tools/audit_unsafe_safety.py` scanners);
 3. klog record sites and `klog::*` call counts (per enclosing function,
@@ -237,6 +239,35 @@ def _klog_inventory(
         }
 
 
+INTERNAL_VISIBILITIES = frozenset(
+    {"private", "pub(super)", "pub(insuper)", "pub(incrate::dxgk)"}
+)
+
+
+def _visibility_class(vis: str) -> str:
+    """Collapse module-internal visibility; exported classes stay exact."""
+    return "internal" if vis in INTERNAL_VISIBILITIES else vis
+
+
+def _diff_visibility(
+    label: str,
+    base: Dict[str, List[str]],
+    head: Dict[str, List[str]],
+    failures: List[str],
+) -> None:
+    details: List[str] = []
+    for key in sorted(set(base) | set(head)):
+        base_list = base.get(key, [])
+        head_list = head.get(key, [])
+        if [_visibility_class(v) for v in base_list] != [
+            _visibility_class(v) for v in head_list
+        ]:
+            details.append(f"  {key}: {base_list!r} -> {head_list!r}")
+    if details:
+        failures.append(f"{label} changed")
+        failures.extend(details)
+
+
 def _diff(label: str, base: object, head: object, failures: List[str]) -> None:
     if base == head:
         return
@@ -280,7 +311,7 @@ def run(repo: Path, base: str, head: str) -> Tuple[int, Dict[str, object]]:
     )
     _diff("DDI table wiring", base_ddi["wiring"], head_ddi["wiring"], failures)
     _diff("DDI slot offsets", base_ddi["offsets"], head_ddi["offsets"], failures)
-    _diff(
+    _diff_visibility(
         "item visibility inventory",
         base_ddi["item_visibility"],
         head_ddi["item_visibility"],

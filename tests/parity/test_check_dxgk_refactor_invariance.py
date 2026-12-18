@@ -136,6 +136,41 @@ class RefactorInvarianceFixtureTests(unittest.TestCase):
         self.assertIn("fn:exported", joined)
         self.assertIn("['pub'] -> ['pub(crate)']", joined)
 
+    def test_internal_visibility_relocation_private_to_pub_in_dxgk_green(self) -> None:
+        repo = self._make_repo()
+        helper = "fn private_helper() -> u32 { 4 }\n"
+        self.assertIn(helper, BASE_DXGK)
+        facade = BASE_DXGK.replace(helper, "")
+        self._write_head(
+            repo,
+            {
+                "dxgk.rs": facade,
+                "dxgk/context.rs": "pub(in crate::dxgk) fn private_helper() -> u32 { 4 }\n",
+            },
+        )
+        rc, report = self._run(repo)
+        self.assertEqual(rc, 0, report["failures"])
+        self.assertTrue(report["ok"])
+
+    def test_exported_visibility_narrowed_to_pub_in_crate_dxgk_red(self) -> None:
+        repo = self._make_repo()
+        func = "pub(crate) fn crate_only() -> u32 { 2 }\n"
+        self.assertIn(func, BASE_DXGK)
+        facade = BASE_DXGK.replace(func, "")
+        self._write_head(
+            repo,
+            {
+                "dxgk.rs": facade,
+                "dxgk/context.rs": "pub(in crate::dxgk) fn crate_only() -> u32 { 2 }\n",
+            },
+        )
+        rc, report = self._run(repo)
+        self.assertEqual(rc, 1)
+        joined = "\n".join(report["failures"])
+        self.assertIn("item visibility inventory changed", joined)
+        self.assertIn("fn:crate_only", joined)
+        self.assertIn("['pub(crate)'] -> ['pub(incrate::dxgk)']", joined)
+
     def test_visibility_widening_private_to_pub_red(self) -> None:
         repo = self._make_repo()
         changed = BASE_DXGK.replace(
