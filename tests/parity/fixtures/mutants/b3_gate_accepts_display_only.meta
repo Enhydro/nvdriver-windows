@@ -1,0 +1,4 @@
+# B3 C1 pin: gate-and-package.sh must require NV_FULL_WDDM exactly 1.
+# Owning suite: python3 tests/parity/test_gate_and_package_mode.py
+suite=python3 tests/parity/test_gate_and_package_mode.py
+expect=KILLED

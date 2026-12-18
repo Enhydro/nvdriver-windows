@@ -1,0 +1,12 @@
+diff --git a/tools/vfio/gate-and-package.sh b/tools/vfio/gate-and-package.sh
+--- a/tools/vfio/gate-and-package.sh
++++ b/tools/vfio/gate-and-package.sh
+@@ -15,7 +15,7 @@
+ 
+ # Full-WDDM builds only: require NV_FULL_WDDM exactly 1 before any host setup,
+ # SSH, or sync. Unset, empty, and all non-1 values fail closed.
+-if [ "${NV_FULL_WDDM:-}" != "1" ]; then
++if [ "${NV_FULL_WDDM:-}" != "1" ] && [ "${NV_FULL_WDDM:-}" != "0" ]; then
+     echo "ERROR: NV_FULL_WDDM must be exactly 1 (full WDDM build); unset, empty, and non-1 values are refused." >&2
+     exit 2
+ fi
