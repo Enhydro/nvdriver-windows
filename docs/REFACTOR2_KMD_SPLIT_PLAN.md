@@ -1,8 +1,11 @@
 # REFACTOR-2 — `kernel-wddm` non-`dxgk` split plan (STEP 1, PLAN ONLY)
 
-**Status:** PLAN awaiting B acceptance and composition of the conflicting lanes.
-**No production code moved yet.** Evidence tags: `[A]` static inventory/design
-only; no VM, GPU, or hardware claims. **Base:** `integ/kmd-stack` composition tip
+**Status:** PLAN accepted by B (commit `60c2d6aa`); generic invariance checker
++ RED/GREEN fixtures accepted as prep (`8304e04b`); host-only registry
+alignment update. STEP 2 remains blocked until the vblank frame-fix, ESC-A,
+IMPL-2, hygiene, and the REFACTOR-3 source-pin registry are composed (base SHA
+from A pending). **No production code moved yet.** Evidence tags: `[A]` static
+inventory/design only; no VM, GPU, or hardware claims. **Base:** `integ/kmd-stack` composition tip
 `28381753d95610c79b7c7a35ebb8548a69571873` (tree
 `542251cd49d9acd9e690ef9a1e525e5fa8a0cd59`). Worktree:
 `/home/pepe/nvdriver-wt/refactor2-kmd` (branch `wt/refactor2-kmd`).
@@ -54,31 +57,37 @@ counts, and public/crate-relevant item counts:
 | `kernel-wddm/src/admin.rs` | 863 | `06e39327800496c4` | 88 (82/6/0) | 6 (4 record, clear, read_into) | 7 (2 const, 5 fn) |
 | `kernel-wddm/src/vblank_chain.rs` | 2292 | `d2d28c963cb72d03` | 24 (19/5/0) | 5 `record` | 76 (4 const, 3 struct, 4 pub(crate) type/static, 55 pub/pub(crate) fns) |
 
-Existing `gsp_session/ampere_s2_*` supporting portions stay at their current
-paths and are **not** split in this lane: `ampere_s2_dispatch.rs` 139 lines
-(0 unsafe), `ampere_s2_steps.rs` 423 lines (4 unsafe), `ampere_s2_teardown.rs`
-216 lines (0 unsafe). They import `super::GspRuntimeSession`,
+Existing `gsp_session/ampere_s2_*` files stay at their current paths and are
+**not** split in this lane: `ampere_s2_dispatch.rs` 139 lines (0 unsafe),
+`ampere_s2_steps.rs` 423 lines (4 unsafe), `ampere_s2_teardown.rs` 216 lines
+(0 unsafe). They import `super::GspRuntimeSession`,
 `super::ampere::S2RegisterRequest`, `super::S2SlotState`, and
 `super::alloc_s2_arena()`; the facade re-exports keep those paths intact.
+**Registry alignment (`[A]`):** `tools/source_pin_registry.tsv` pre-registers
+each of them as its own logical source row (facade = itself, empty portions),
+so they are **not** portions of the `gsp_session.rs` row; a path may belong to
+only one logical entry. Their rows stay unchanged with empty portions.
 
 ### 2.1 Long functions at base `[A]`
 
 Mechanical helper extraction candidates (move-only split first; helpers only
 where the boundary is a clear existing stage/comment and order/klog/SAFE
-comments remain in sequence):
+comments remain in sequence). **Registry contiguity rule (`[A]`):** a moved
+logical unit (including a split long function and all its helpers) stays wholly
+inside one portion file; convexity is never split across two portion files.
 
-| Function (line span) | Lines | Mechanical stages / proposed helpers |
+| Function (line span) | Lines | Mechanical stages / proposed helpers (all in the same portion) |
 |---|---:|---|
-| `HwExecManager::ensure_channel_live` 1390–1880 | 491 | `channel_select_slot`, `channel_alloc_dmas`, `channel_map_ring_pages`, `channel_install_kmd_pd2`, `channel_alloc_tsg`, `channel_alloc_gpfifo`, `channel_alloc_engines`, `channel_schedule` (TSG + channel), `channel_query_work_token`, `channel_read_instance_backing`, `channel_prebind_subchannels`, `channel_wfi_selftest`, `channel_publish_handles`, sibling schedule; returns/steps identical |
-| `GspRuntimeSession::execute_fsp_and_gsp_handshake` 1622–1974 | 353 | `fsp_wait_ready_and_can_send`, `fsp_probe_type20_capability`, `fsp_stage_frts_and_scratch`, `fsp_submit_cot_and_wait_reply`, `gsp_wait_release_and_bcr`, `gsp_wait_init_rpc_and_publish_static`; exact timeout/release/phase updates preserved |
-| `handle_admin_rm_control_nvos54` 197–530 | 334 | `nvos54_parse_and_refuse_clk`, `nvos54_alloc_and_copy_bounce`, `nvos54_marshal_gr_get_info`, `nvos54_marshal_bus_get_info`, `nvos54_forward_control` (ctx/GSP + fallback server arms), `nvos54_writeback_and_free`; allocation/free/copy order and status precedence identical |
-| `HwExecManager::submit_async_ex` 2075–2288 | 214 | `async_prepare_state`, `async_enqueue_primary_and_wfi`, `async_enqueue_siblings`, `async_wait_semaphores` |
-| `HwExecManager::destroy_channel` 2294–2511 | 218 | `destroy_channel_rm_objects`, `destroy_channel_late_release` (same teardown order) |
-| `GspRuntimeSession::stage_libos_and_wpr_meta` 1330–1548 | 219 | `libos_alloc_logs_and_rmargs`, `libos_write_r620_args`, `wpr_stage_meta` |
-| `GspRuntimeSession::try_start_live` 1035–1271 | 237 | `boot_load_images`, `boot_stage_fmc_and_args`, `boot_probe_pci_cfg` (linear order unchanged) |
-| `GspRuntimeSession::ampere_display_probe` (ampere) 2666–2898 | 233 | `display_probe_gate_policy`, `display_probe_query_static_info`, `display_probe_alloc_objects`, `display_probe_connect_scan`, `display_probe_flush_log` |
-| `GspRuntimeSession::ampere_evo_head_readback` (ampere) 2034–2190 | 157 | `evo_head_readback_dispatch` + existing readback stages only if needed; may remain one function |
-| `GspRuntimeSession::recv_msg_620` (gsp_session) 463–613 | 151 | `decode_msg620_element` + `recv_msg_620` loop (same retry/age behavior) |
+| `HwExecManager::ensure_channel_live` 1390–1880 | 491 | in `hw_exec/channel_live.rs`: `channel_select_slot`, `channel_alloc_dmas`, `channel_map_ring_pages`, `channel_install_kmd_pd2`, `channel_alloc_tsg`, `channel_alloc_gpfifo`, `channel_alloc_engines`, `channel_schedule` (TSG + channel), `channel_query_work_token`, `channel_read_instance_backing`, `channel_prebind_subchannels`, `channel_wfi_selftest`, `channel_publish_handles`, sibling schedule; returns/steps identical |
+| `GspRuntimeSession::execute_fsp_and_gsp_handshake` 1622–1974 | 353 | in `gsp_session/session_boot_fsp.rs`: `fsp_wait_ready_and_can_send`, `fsp_probe_type20_capability`, `fsp_stage_frts_and_scratch`, `fsp_submit_cot_and_wait_reply`, `gsp_wait_release_and_bcr`, `gsp_wait_init_rpc_and_publish_static`; exact timeout/release/phase updates preserved |
+| `handle_admin_rm_control_nvos54` 197–530 | 334 | in `admin/nvos54.rs`: `nvos54_parse_and_refuse_clk`, `nvos54_alloc_and_copy_bounce`, `nvos54_marshal_gr_get_info`, `nvos54_marshal_bus_get_info`, `nvos54_forward_control` (ctx/GSP + fallback server arms), `nvos54_writeback_and_free`; allocation/free/copy order and status precedence identical |
+| `HwExecManager::submit_async_ex` 2075–2288 | 214 | in `hw_exec/submit_async.rs`: `async_prepare_state`, `async_enqueue_primary_and_wfi`, `async_enqueue_siblings`, `async_wait_semaphores` |
+| `HwExecManager::destroy_channel` 2294–2511 | 218 | in `hw_exec/destroy.rs`: `destroy_channel_rm_objects`, `destroy_channel_late_release` (same teardown order) |
+| `GspRuntimeSession::stage_libos_and_wpr_meta` 1330–1548 | 219 | in `gsp_session/session_boot_libos.rs`: `libos_alloc_logs_and_rmargs`, `libos_write_r620_args`, `wpr_stage_meta` |
+| `GspRuntimeSession::try_start_live` 1035–1271 | 237 | in `gsp_session/session_boot_start.rs`: `boot_load_images`, `boot_stage_fmc_and_args`, `boot_probe_pci_cfg` (linear order unchanged) |
+| `GspRuntimeSession::ampere_display_probe` (ampere) 2666–2898 | 233 | in `gsp_session/ampere/display_probe.rs`: `display_probe_gate_policy`, `display_probe_query_static_info`, `display_probe_alloc_objects`, `display_probe_connect_scan`, `display_probe_flush_log` |
+| `GspRuntimeSession::ampere_evo_head_readback` (ampere) 2034–2190 | 157 | in `gsp_session/ampere/evo_kick.rs`: `evo_head_readback_dispatch` + existing readback stages only if needed; may remain one function |
+| `GspRuntimeSession::recv_msg_620` (gsp_session) 463–613 | 151 | in `gsp_session/session_rpc_recv.rs`: `decode_msg620_element` + `recv_msg_620` loop (same retry/age behavior) |
 | `drain_one` / `feed_flip_chain` / `emit_drain_notifies` (vblank) 839–1071 | 72/73/73 | Keep intact; each <= 73 lines, only move |
 
 Additional medium functions (`promote_gr_channel_ctx` 173,
@@ -105,24 +114,26 @@ kernel-wddm/src/hw_exec/
   gr_promote.rs    promote_gr_channel_ctx, bind_gr_zcull_ctx
   siblings_alloc.rs promote_gr_sibling_ctx, alloc_gr0_siblings
   siblings_ring.rs schedule_and_init_gr0_siblings, ring_sibling_slice, ring_sibling
-  channel_live.rs  ensure_channel_live orchestrator + channel_select/alloc/map/PD2 helpers
-  channel_objects.rs TSG/channel/engine/CE allocation + work-token/readback helpers
-  channel_init.rs  prebind subchannels, WFI self-test, sem publish, sibling schedule
+  channel_live.rs  ensure_channel_live + all channel_select/alloc/map/PD2/object/engine/
+                   schedule/token/prebind/WFI/publish helpers (one contiguous portion)
   vaspace_bind.rs  bind_vaspace_live
   submit.rs        submit_and_wait, submit_async (+ launch helper)
-  submit_async.rs  submit_async_ex helpers (state/primary/siblings/semaphore wait)
+  submit_async.rs  submit_async_ex + its helpers (state/primary/siblings/semaphore wait)
   submit_d3d.rs    submit_d3d_async
-  destroy.rs       destroy_channel (+ ordered helpers)
+  destroy.rs       destroy_channel + ordered helpers
   manager.rs       alloc_uninit, alloc_rm_handle, find_channel, teardown_and_free
 ```
 
 Dependency direction: `layout` <- `types` <- all `impl HwExecManager` portions;
 `mmu`/`readback` <- `gr_global` <- `gr_promote`/`siblings_alloc` <- `siblings_ring`
-<- `channel_live`/`channel_init`/`submit*`/`destroy`/`manager`. All portions
+<- `channel_live`/`submit*`/`destroy`/`manager`. All portions
 import `layout`/`types` directly; `mmu` owns shared `now_us`/`sleep_100us` only
 if needed by submit/destroy via `pub(in crate::hw_exec)`. No portion imports
 the facade root. `HwExecManager` fields are already `pub`; internal helpers are
-`pub(in crate::hw_exec)`.
+`pub(in crate::hw_exec)`. The 15 production portion paths are registered in
+deterministic order in §3.6 (`channel_live.rs` must not be split into separate
+object/init files because those helpers belong to the pinned
+`ensure_channel_live` unit).
 
 ### 3.2 `kernel-wddm/src/gsp_session.rs` (facade) + `gsp_session/`
 
@@ -147,12 +158,11 @@ kernel-wddm/src/gsp_session/
   session_boot_ucodes.rs stage_ucodes_radix3
   session_boot_libos.rs stage_libos_and_wpr_meta (+ log/rmargs helpers)
   session_boot_sysinfo.rs queue_boot_sysinfo_and_registry
-  session_boot_fsp.rs   execute_fsp_and_gsp_handshake first half (FSP ready/probe/
-                        FRTS/COT/reply) via ordered helpers
-  session_boot_init.rs  execute_fsp_and_gsp_handshake second half (GSP release/BCR/
-                        CPUCTL/GSP_INIT RPC/static info) via ordered helpers
-  (existing) ampere.rs, ampere_s2_dispatch.rs, ampere_s2_steps.rs,
-             ampere_s2_teardown.rs
+  session_boot_fsp.rs   execute_fsp_and_gsp_handshake (whole function) + ordered FSP
+                        ready/probe/FRTS/COT/reply and GSP release/BCR/CPUCTL/init/static
+                        helpers in one contiguous portion
+  (existing separate registry rows) ampere.rs, ampere_s2_dispatch.rs,
+             ampere_s2_steps.rs, ampere_s2_teardown.rs
 ```
 
 Facade re-exports preserve `crate::gsp_session::{GspRuntimeSession,
@@ -161,6 +171,11 @@ S2SlotState, AmpereBootError}` and existing child-module references
 and `super::alloc_s2_arena`. Cross-portion helpers use
 `pub(in crate::gsp_session)` (or `pub(super)` where only the facade needs them);
 `GspRuntimeSession` fields are already `pub` for existing sibling S2 modules.
+The 18 production portions listed above are the planned `gsp_session.rs`
+registry row third column; `ampere.rs` and the three `ampere_s2_*` files are
+separate pre-registered logical rows and are never listed under this row.
+`execute_fsp_and_gsp_handshake` and its helpers stay in `session_boot_fsp.rs`
+(no split into a separate init file) to honor the registry contiguity rule.
 
 ### 3.3 `gsp_session/ampere.rs` (facade) + `gsp_session/ampere/`
 
@@ -210,6 +225,9 @@ so `gsp_session.rs` (`pub use ampere::AmpereBootError`) and existing
 `ampere_s2_*` sibling imports remain unchanged. Public/pub(crate)/pub(super)
 methods keep their visibility on `impl GspRuntimeSession` in their owner
 portion; only crate-internal helpers get `pub(in crate::gsp_session)`.
+The 21 production portions listed above (excluding `ampere_s2_*`, which are
+separate pre-registered logical rows) are the planned `gsp_session/ampere.rs`
+registry row third column; `ampere_s2_*` rows stay unchanged and empty.
 
 ### 3.4 `kernel-wddm/src/admin.rs` (facade) + `admin/`
 
@@ -223,16 +241,18 @@ kernel-wddm/src/admin/
                   destroy_admin_device
   irp.rs          complete_irp, nvwin_major_dispatch
   device_control.rs handle_admin_device_control
-  nvos54.rs       handle_admin_rm_control_nvos54 orchestrator (+ parse/refuse helper)
-  nvos54_marshal.rs nvos54 bounce alloc/copy + GR_GET_INFO / BUS_GET_INFO
-                    pointer-bearing request/response marshal helpers
-  nvos54_forward.rs nvos54 locked ctx/GSP + fallback server flat-forward helpers
+  nvos54.rs       handle_admin_rm_control_nvos54 (whole fn) + parse/refuse/bounce/
+                  GR_GET_INFO/BUS_GET_INFO/locked-forward/writeback helpers in one
+                  contiguous portion
 ```
 
 Dependency direction: `state` <- `device_lifecycle`/`irp`/`device_control`/
-`nvos54*`; `irp` -> `device_control` -> `nvos54`; `nvos54` -> `nvos54_marshal`/
-`nvos54_forward`. Statics/name arrays/complete_irp/dispatch helpers use
-`pub(in crate::admin)`; all seven existing public symbols re-exported.
+`nvos54`; `irp` -> `device_control` -> `nvos54`. Statics/name arrays/complete_irp/
+dispatch helpers use `pub(in crate::admin)`; all seven existing public symbols
+re-exported. `handle_admin_rm_control_nvos54` and its extraction helpers stay
+in `admin/nvos54.rs` (registry contiguity rule; no separate `nvos54_marshal` or
+`nvos54_forward` portions). The 5 production portion paths are the planned
+`admin.rs` registry row third column.
 
 ### 3.5 `kernel-wddm/src/vblank_chain.rs` (facade) + `vblank_chain/`
 
@@ -283,7 +303,41 @@ Dependency direction: `state` <- `init`/`time`/`publish`/`isr`/`drain`/`emit`/
 become `pub(in crate::vblank_chain)`; its public struct remains opaque outside
 the facade. No portion imports the facade root; cross-portion functions keep
 `pub(crate)` where dxgk/notifier_bind/flip_program already call them through
-the facade re-export.
+the facade re-export. The 15 production portion paths are the planned
+`vblank_chain.rs` registry row third column; `init.rs` must carry the composed
+`#[inline(never)] // PE stack gate` attribute and SAFETY comment with
+`init_in_place` verbatim.
+
+### 3.6 Registry alignment (`tools/source_pin_registry.tsv`, c799db14) `[A]`
+
+The accepted registry pre-registers all eight REFACTOR-2 rows with **empty
+third column** (no portion paths exist yet, and `--check` fails closed on
+missing declared paths). Per its split procedure, the STEP 2 commit that
+creates a split's portion files must add those portion paths to that row's
+third column in the deterministic order below and run
+`python3 tools/source_pin_registry.py --check --json`; needles, assertions,
+and test names are never changed. No planned path below collides with another
+row's facade/portion; `gsp_session/ampere.rs` and the three `ampere_s2_*` files
+remain independent pre-registered rows (never portions of `gsp_session.rs`).
+
+| Pre-registered logical/facade row | Current portions | Planned STEP 2 portions (comma-separated, in order) |
+|---|---|---|
+| `kernel-wddm/src/admin.rs` | empty | `kernel-wddm/src/admin/{state,device_lifecycle,irp,device_control,nvos54}.rs` (5) |
+| `kernel-wddm/src/vblank_chain.rs` | empty | `kernel-wddm/src/vblank_chain/{state,init,time,publish,isr,drain,emit,program,control,lifecycle,buffers,observe,readiness,counters,notifier}.rs` (15) |
+| `kernel-wddm/src/hw_exec.rs` | empty | `kernel-wddm/src/hw_exec/{layout,types,mmu,readback,gr_global,gr_promote,siblings_alloc,siblings_ring,channel_live,vaspace_bind,submit,submit_async,submit_d3d,destroy,manager}.rs` (15) |
+| `kernel-wddm/src/gsp_session.rs` | empty | `kernel-wddm/src/gsp_session/{session_types,session_wait,session_dma,session_lifecycle,session_stop,session_sequencer,session_queue,session_rpc_recv,session_rpc_send,session_forward_control,session_forward_alloc,session_escape,session_diag,session_boot_start,session_boot_ucodes,session_boot_libos,session_boot_sysinfo,session_boot_fsp}.rs` (18) |
+| `kernel-wddm/src/gsp_session/ampere.rs` | empty | `kernel-wddm/src/gsp_session/ampere/{boot_consts,gates,seq_host,boot_start,boot_stage,boot_pump,boot_readback,r570_stage,r570_pump,rm_r570,unload,evo_alloc,evo_kick,evo_connector,evo_gates,evo_log,display_probe,display_setup,s2_types,s2_register,s2_step1}.rs` (21) |
+| `kernel-wddm/src/gsp_session/ampere_s2_dispatch.rs` | empty | none — row stays unchanged |
+| `kernel-wddm/src/gsp_session/ampere_s2_steps.rs` | empty | none — row stays unchanged |
+| `kernel-wddm/src/gsp_session/ampere_s2_teardown.rs` | empty | none — row stays unchanged |
+
+Source-pin pins that target these five logical sources (e.g. `flip_adversarial`
+and `gate5_cross_model` for `vblank_chain`/`ampere`, `display_wiring_pins`
+for `gsp_session`/`ampere`, `tests/parity/test_gate1_flush_census.py` and
+`test_optin_persistence_pins.py` for `ampere`) resolve through the facade +
+portions once the registry is composed; `gate5_review.rs` pins are wired by
+REFACTOR-4 (no separate scheme) and must stay green. `tools/check_refactor2_kmd_invariance.py`
+remains prep-only and does not replace the per-commit IRQL/stack/panic audits.
 
 ## 4. Facade / re-export map (symbol -> owner -> export) `[A]`
 
@@ -316,19 +370,23 @@ read-only to this lane. `[A]`
 | IMPL-2 HWQ — `wt/impl2-hwq-2838` (`/home/pepe/nvdriver-wt/impl2-hwq-2838`, HEAD `ac8e238d`) | Committed `kernel-wddm/src/dxgk.rs` only among kernel files (plus core `hw_queue_model`, docs, tools) | **No target-file overlap.** `dxgk.rs` call sites/imports preserved by facades; compose/confirm before STEP 2 |
 | PS5.1 validation — `wt/ps51-validate-fix` (`/home/pepe/nvdriver-wt/ps51-validate-fix`, `6e501f59`) | `tools/build_sys.ps1`, `tools/validate_all.ps1` only | **No source overlap.** Do not edit; use composed validation scripts for gates |
 | REFACTOR-1 `dxgk.rs` — `wt/refactor1-dxgk` (`/home/pepe/nvdriver-wt/refactor1-dxgk`, plan commit `a66bd704`) | `docs/DXGK_SPLIT_PLAN.md` plan only; owns `dxgk.rs` and `dxgk/**` | **No target-file overlap** by exclusion. Shared boundary: dxgk keeps calling our facade paths; coordinate the single final generated-doc regen and line-reference audits after both lanes land; no simultaneous `lib.rs` edits needed (module names unchanged) |
+| REFACTOR-3 source-pin registry — `wt/refactor3-core` (`/home/pepe/nvdriver-wt/refactor3-core`, `c799db14` / `78f465ac`) | `tools/source_pin_registry.{py,tsv}`, `docs/SOURCE_PIN_REGISTRY.md`, `src/nvidia/tests/support/source_pins.rs`, test pin migrations (except `gate5_review.rs`, R4-owned) | **No target-file overlap.** Gate: registry must be composed before STEP 2; each split commit updates only its own row third column and runs `python3 tools/source_pin_registry.py --check --json`; never edit pin needles/test names |
 
 If any lane's dirty diff grows into our five files before STEP 2, pause and
 re-plan the affected portion; never resolve a conflict by blind ours/theirs.
 
 ## 6. STEP 2 execution order and gates (after B accepts + lanes composed) `[A]`
 
-1. **Compose/rebase** accepted lane changes (especially driverentry vblank
-   attribute hunk) into the worktree; record new base SHA and recheck conflict
-   map.
+1. **Compose/rebase** accepted lane changes (especially the vblank frame-fix
+   attribute hunk and the REFACTOR-3 source-pin registry) into the worktree;
+   record new base SHA and recheck conflict map.
 2. **Facade skeletons + pure moves, one owner per commit** in this order:
    `admin` -> `vblank_chain` -> `hw_exec` -> `gsp_session` -> `gsp_session/ampere`
    (smallest dependency-first, preserving original files as facades; move
-   structs/consts first, then leaf owners, then method owners).
+   structs/consts first, then leaf owners, then method owners). Each split
+   commit adds its own portion paths to the facade's `tools/source_pin_registry.tsv`
+   row (order per §3.6) and runs `python3 tools/source_pin_registry.py --check --json`
+   with unchanged pins/tests.
 3. **Mechanical helper extractions, one long function per commit** (only after
    its move commit is green): `ensure_channel_live`,
    `execute_fsp_and_gsp_handshake`, `handle_admin_rm_control_nvos54`, then the
@@ -353,7 +411,8 @@ both fmt checks (`cargo fmt --all -- --check`, `cargo fmt --manifest-path
 kernel-wddm/Cargo.toml --all -- --check`), workspace clippy `-D warnings`,
 workspace tests, `tools/check_kernel_wddm_host.py` both feature sets,
 `audit_panic_sites.py --strict`, `audit_unsafe_safety.py --baseline`, IRQL/
-stack/klog/blocking/synthetic/PCI/debug audits, and exported-symbol/unsafe/
+stack/klog/blocking/synthetic/PCI/debug audits, `source_pin_registry.py --check
+--json`, affected source-pin tests, and exported-symbol/unsafe/
 klog-count diffs equal base. Stop condition: any symbol/signature/visibility
 change outside the facade, any unsafe/IRQL/klog/stack change, any new panic
 site, any baseline growth, or any semantic diff -> revert that commit and
