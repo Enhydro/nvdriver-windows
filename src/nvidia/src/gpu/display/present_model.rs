@@ -762,6 +762,76 @@ pub struct ProgramFlipBinding {
     pub format: PresentFormat,
 }
 
+impl ProgramFlipBinding {
+    /// Build a C4 binding from explicit registration inputs. Every field
+    /// is a separate `Option` and any `None` refuses (`None`); zero is a
+    /// legal value for `semaphore_offset_dwords`, `surface_offset`,
+    /// `window`, and `source_id`. Supplied values are copied verbatim:
+    /// this never invents an ISO/semaphore/surface field, calls
+    /// `IsoCtxDma::whole_vram`/`NotifierCtxDma::for_slot`, or derives
+    /// `surface_offset` from an address. Identity validation stays at the
+    /// seat (`binding_identity_matches`), not here.
+    #[allow(clippy::too_many_arguments)]
+    pub const fn from_registration(
+        iso_dma: Option<IsoCtxDma>,
+        semaphore_dma: Option<NotifierCtxDma>,
+        semaphore_offset_dwords: Option<u8>,
+        pitch_bytes: Option<u32>,
+        width: Option<u16>,
+        height: Option<u16>,
+        surface_offset: Option<u64>,
+        surface_bytes: Option<u64>,
+        window: Option<u8>,
+        source_id: Option<u8>,
+        segment: Option<u32>,
+        format: Option<PresentFormat>,
+    ) -> Option<Self> {
+        match (
+            iso_dma,
+            semaphore_dma,
+            semaphore_offset_dwords,
+            pitch_bytes,
+            width,
+            height,
+            surface_offset,
+            surface_bytes,
+            window,
+            source_id,
+            segment,
+            format,
+        ) {
+            (
+                Some(iso_dma),
+                Some(semaphore_dma),
+                Some(semaphore_offset_dwords),
+                Some(pitch_bytes),
+                Some(width),
+                Some(height),
+                Some(surface_offset),
+                Some(surface_bytes),
+                Some(window),
+                Some(source_id),
+                Some(segment),
+                Some(format),
+            ) => Some(Self {
+                iso_dma,
+                semaphore_dma,
+                semaphore_offset_dwords,
+                pitch_bytes,
+                width,
+                height,
+                surface_offset,
+                surface_bytes,
+                window,
+                source_id,
+                segment,
+                format,
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// Errors from [`program_flip_request`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProgramFlipBuildError {

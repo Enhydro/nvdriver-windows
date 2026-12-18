@@ -193,6 +193,109 @@ fn test_binding() -> ProgramFlipBinding {
     }
 }
 
+const FROM_REG_ISO: crate::gpu::display::evo_channel_model::IsoCtxDma =
+    crate::gpu::display::evo_channel_model::IsoCtxDma {
+        handle: 0x1111,
+        target: crate::gpu::display::evo_channel_model::DMA_TARGET_VRAM,
+        access: crate::gpu::display::evo_channel_model::DMA_ACCESS_RDWR,
+        start: 0x1000,
+        limit: 0x1fff,
+    };
+const FROM_REG_SEM: crate::gpu::display::evo_channel_model::NotifierCtxDma =
+    crate::gpu::display::evo_channel_model::NotifierCtxDma {
+        handle: 0x2222,
+        target: crate::gpu::display::evo_channel_model::DMA_TARGET_VRAM,
+        access: crate::gpu::display::evo_channel_model::DMA_ACCESS_RDWR,
+        start: 0x3000,
+        limit: 0x3fff,
+    };
+
+fn from_registration_masked(keep: [bool; 12]) -> Option<ProgramFlipBinding> {
+    ProgramFlipBinding::from_registration(
+        keep[0].then_some(FROM_REG_ISO),
+        keep[1].then_some(FROM_REG_SEM),
+        keep[2].then_some(5u8),
+        keep[3].then_some(7680u32),
+        keep[4].then_some(1920u16),
+        keep[5].then_some(1080u16),
+        keep[6].then_some(0x20_0000u64),
+        keep[7].then_some(0x80_0000u64),
+        keep[8].then_some(2u8),
+        keep[9].then_some(7u8),
+        keep[10].then_some(3u32),
+        keep[11].then_some(PresentFormat::X8R8G8B8),
+    )
+}
+
+#[test]
+fn program_flip_binding_from_registration_refuses_each_absent_field() {
+    assert!(
+        from_registration_masked([true; 12]).is_some(),
+        "all twelve supplied inputs must be accepted"
+    );
+    for field in 0..12 {
+        let mut keep = [true; 12];
+        keep[field] = false;
+        assert!(
+            from_registration_masked(keep).is_none(),
+            "absent field index {field} must refuse, never default"
+        );
+    }
+}
+
+#[test]
+fn program_flip_binding_from_registration_copies_every_field_exactly() {
+    let expected = ProgramFlipBinding {
+        iso_dma: FROM_REG_ISO,
+        semaphore_dma: FROM_REG_SEM,
+        semaphore_offset_dwords: 5,
+        pitch_bytes: 7680,
+        width: 1920,
+        height: 1080,
+        surface_offset: 0x20_0000,
+        surface_bytes: 0x80_0000,
+        window: 2,
+        source_id: 7,
+        segment: 3,
+        format: PresentFormat::X8R8G8B8,
+    };
+    let got = from_registration_masked([true; 12]).expect("all fields supplied");
+    assert_eq!(got, expected);
+    assert_eq!(got.iso_dma, FROM_REG_ISO);
+    assert_eq!(got.semaphore_dma, FROM_REG_SEM);
+    assert_eq!(got.semaphore_offset_dwords, 5);
+    assert_eq!(got.pitch_bytes, 7680);
+    assert_eq!(got.width, 1920);
+    assert_eq!(got.height, 1080);
+    assert_eq!(got.surface_offset, 0x20_0000);
+    assert_eq!(got.surface_bytes, 0x80_0000);
+    assert_eq!(got.window, 2);
+    assert_eq!(got.source_id, 7);
+    assert_eq!(got.segment, 3);
+    assert_eq!(got.format, PresentFormat::X8R8G8B8);
+
+    // Explicit zeros are legal supplied values, not absences.
+    let zeros = ProgramFlipBinding::from_registration(
+        Some(FROM_REG_ISO),
+        Some(FROM_REG_SEM),
+        Some(0),
+        Some(7680),
+        Some(1920),
+        Some(1080),
+        Some(0),
+        Some(0x80_0000),
+        Some(0),
+        Some(0),
+        Some(3),
+        Some(PresentFormat::X8R8G8B8),
+    )
+    .expect("explicit zero values must be accepted");
+    assert_eq!(zeros.semaphore_offset_dwords, 0);
+    assert_eq!(zeros.surface_offset, 0);
+    assert_eq!(zeros.window, 0);
+    assert_eq!(zeros.source_id, 0);
+}
+
 #[test]
 fn binding_identity_matches_variants() {
     // [V] F-A12: registration identity (source/segment/format) must
