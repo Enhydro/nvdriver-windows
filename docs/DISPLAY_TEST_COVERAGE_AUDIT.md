@@ -13,7 +13,7 @@ modules, `src/nvidia/tests/**`, or `#[cfg(test)]` spans). Coverage is
 call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 957 pub fns in 73 files, 957 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
+Totals: 965 pub fns in 85 files, 965 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
@@ -46,7 +46,15 @@ Totals: 957 pub fns in 73 files, 957 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/evo_ring.rs` | 8 | 8 | - |
 | `src/nvidia/src/gpu/display/evo_update_sequence.rs` | 8 | 8 | - |
 | `src/nvidia/src/gpu/display/evo_window.rs` | 2 | 2 | - |
-| `src/nvidia/src/gpu/display/first_modeset_model.rs` | 39 | 39 | - |
+| `src/nvidia/src/gpu/display/first_modeset_model/config.rs` | 3 | 3 | - |
+| `src/nvidia/src/gpu/display/first_modeset_model/e2e_run.rs` | 3 | 3 | - |
+| `src/nvidia/src/gpu/display/first_modeset_model/gate_ladder.rs` | 3 | 3 | - |
+| `src/nvidia/src/gpu/display/first_modeset_model/method_stream.rs` | 1 | 1 | - |
+| `src/nvidia/src/gpu/display/first_modeset_model/report.rs` | 1 | 1 | - |
+| `src/nvidia/src/gpu/display/first_modeset_model/run_modeset.rs` | 3 | 3 | - |
+| `src/nvidia/src/gpu/display/first_modeset_model/sink.rs` | 17 | 17 | - |
+| `src/nvidia/src/gpu/display/first_modeset_model/trace.rs` | 7 | 7 | - |
+| `src/nvidia/src/gpu/display/first_modeset_model/types.rs` | 1 | 1 | - |
 | `src/nvidia/src/gpu/display/flip_chain_model.rs` | 52 | 52 | - |
 | `src/nvidia/src/gpu/display/flip_completion_model.rs` | 30 | 30 | - |
 | `src/nvidia/src/gpu/display/frame_latency_model.rs` | 23 | 23 | - |
@@ -58,7 +66,11 @@ Totals: 957 pub fns in 73 files, 957 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/gate5_budget_fit.rs` | 13 | 13 | - |
 | `src/nvidia/src/gpu/display/gate5_inputs.rs` | 8 | 8 | - |
 | `src/nvidia/src/gpu/display/gate5_journal.rs` | 18 | 18 | - |
-| `src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs` | 44 | 44 | - |
+| `src/nvidia/src/gpu/display/gate5_rm_sequence_model/gate_policy.rs` | 13 | 13 | - |
+| `src/nvidia/src/gpu/display/gate5_rm_sequence_model/params_control.rs` | 7 | 7 | - |
+| `src/nvidia/src/gpu/display/gate5_rm_sequence_model/params_route.rs` | 9 | 9 | - |
+| `src/nvidia/src/gpu/display/gate5_rm_sequence_model/plan.rs` | 9 | 9 | - |
+| `src/nvidia/src/gpu/display/gate5_rm_sequence_model/training.rs` | 9 | 9 | - |
 | `src/nvidia/src/gpu/display/gate5_rollback_model.rs` | 29 | 29 | - |
 | `src/nvidia/src/gpu/display/gate6_rehearsal.rs` | 4 | 4 | - |
 | `src/nvidia/src/gpu/display/gmmu_root_install.rs` | 5 | 5 | - |
@@ -76,16 +88,16 @@ Totals: 957 pub fns in 73 files, 957 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/mst_topology_model.rs` | 27 | 27 | - |
 | `src/nvidia/src/gpu/display/notifier_bind_model.rs` | 11 | 11 | - |
 | `src/nvidia/src/gpu/display/panel_edp_psr_model.rs` | 14 | 14 | - |
-| `src/nvidia/src/gpu/display/present_model.rs` | 54 | 54 | - |
+| `src/nvidia/src/gpu/display/present_model.rs` | 55 | 55 | - |
 | `src/nvidia/src/gpu/display/present_queue_model.rs` | 9 | 9 | - |
-| `src/nvidia/src/gpu/display/proof_readiness.rs` | 15 | 15 | - |
+| `src/nvidia/src/gpu/display/proof_readiness.rs` | 16 | 16 | - |
 | `src/nvidia/src/gpu/display/rm_link_transport.rs` | 5 | 5 | - |
 | `src/nvidia/src/gpu/display/scaler_model.rs` | 6 | 6 | - |
 | `src/nvidia/src/gpu/display/scanout_plan.rs` | 1 | 1 | - |
 | `src/nvidia/src/gpu/display/scanout_presenter.rs` | 40 | 40 | - |
 | `src/nvidia/src/gpu/display/sim_dp_sink.rs` | 4 | 4 | - |
 | `src/nvidia/src/gpu/display/tearing_model.rs` | 1 | 1 | - |
-| `src/nvidia/src/gpu/display/vblank_notify_model.rs` | 43 | 43 | - |
+| `src/nvidia/src/gpu/display/vblank_notify_model.rs` | 46 | 46 | - |
 | `src/nvidia/src/gpu/display/vidpn_model.rs` | 10 | 10 | - |
 | `src/nvidia/src/gpu/display/vrr_gsync.rs` | 5 | 5 | - |
 | `src/nvidia/src/gpu/display/vrr_range_model.rs` | 2 | 2 | - |

@@ -4,6 +4,34 @@ Evidence tags: `[A]` static generator output, `[V]` offline test
 verification. Every regenerated doc below was produced by its
 generator script only — no hand edits to generated files.
 
+## 2026-12-17 — Composition-landing regen at a7e045a7
+
+Regenerated the 17 stale generated audit docs on composition tip
+`a7e045a7` with each generator under the heavy lock
+(`TMPDIR=/home/pepe/.cache/tmp-gate flock ~/.cache/nvdriver-heavy.lock nice -n 10`),
+no `--write-baseline`, no baseline edits, all shrink-only audits
+`new=0`. The other generated docs were left untouched. **[A][V]**
+
+| Doc | Generator command |
+|---|---|
+| `docs/WDDM_STUB_INVENTORY.md` | `python3 tools/audit_wddm_stubs.py --markdown docs/WDDM_STUB_INVENTORY.md` |
+| `docs/DISPLAY_DDI_AUDIT.md` | `python3 tools/audit_display_ddis.py --markdown docs/DISPLAY_DDI_AUDIT.md` |
+| `docs/CPL_ABI_COVERAGE.md` | `python3 tools/audit_cpl_abi.py --markdown docs/CPL_ABI_COVERAGE.md` |
+| `docs/KLOG_TAGS.md` | `python3 tools/audit_klog_tags.py --markdown docs/KLOG_TAGS.md` |
+| `docs/MODEL_WIRING_AUDIT.md` | `python3 tools/audit_model_wiring.py --markdown docs/MODEL_WIRING_AUDIT.md` |
+| `docs/KERNEL_STACK_FRAMES.md` | `python3 tools/audit_kernel_stack_frames.py --markdown docs/KERNEL_STACK_FRAMES.md` |
+| `docs/BLOCKING_CALLS_AUDIT.md` | `python3 tools/audit_blocking_calls.py --markdown docs/BLOCKING_CALLS_AUDIT.md` |
+| `docs/KLOG_BUDGET.md` | `python3 tools/audit_klog_budget.py --markdown docs/KLOG_BUDGET.md` |
+| `docs/TEST_COVERAGE_MATRIX.md` | `python3 tools/audit_test_coverage_matrix.py --markdown docs/TEST_COVERAGE_MATRIX.md` |
+| `docs/UNSAFE_SAFETY_AUDIT.md` | `python3 tools/audit_unsafe_safety.py --markdown docs/UNSAFE_SAFETY_AUDIT.md` |
+| `docs/DISPLAY_TEST_COVERAGE_AUDIT.md` | `python3 tools/audit_display_test_coverage.py --markdown docs/DISPLAY_TEST_COVERAGE_AUDIT.md` |
+| `docs/PCI_BUS_TOUCH_AUDIT.md` | `python3 tools/audit_pci_bus_touch.py --markdown docs/PCI_BUS_TOUCH_AUDIT.md` |
+| `docs/DEBUG_BREAK_AUDIT.md` | `python3 tools/audit_debug_break_sites.py --markdown docs/DEBUG_BREAK_AUDIT.md` |
+| `docs/KMD_WIRING_READINESS.md` | `python3 tools/audit_kmd_readiness.py --markdown docs/KMD_WIRING_READINESS.md` |
+| `docs/IRQL_AUDIT.md` | `python3 tools/audit_irql_docs.py --markdown docs/IRQL_AUDIT.md` |
+| `docs/SYNTHETIC_EVENTS_AUDIT.md` | `python3 tools/audit_synthetic_events.py --markdown docs/SYNTHETIC_EVENTS_AUDIT.md` |
+| `docs/DMA_ALLOCATION_AUDIT.md` | `python3 tools/audit_dma_allocation.py --markdown docs/DMA_ALLOCATION_AUDIT.md` |
+
 ## 2026-12-16 — Display blocking baseline shrink
 
 Shrank `tools/blocking_baseline.json` via its sanctioned generator
