@@ -2,15 +2,18 @@
 
 **Status:** PLAN accepted by B (commit `60c2d6aa`); generic invariance checker
 + RED/GREEN fixtures accepted as prep (`8304e04b`); host-only registry
-alignment update; REFACTOR-3 source-pin registry at `c799db14` and R3 docs
-tip `01fdaf04` composed at `23c8cc22` (rejected `78f465ac` not composed;
-`gate5_review.rs` wiring owned by REFACTOR-4). STEP 2 remains blocked until
-the vblank frame-fix (`67d85ffe`), ESC-A, IMPL-2, hygiene, and remaining lane
-composition land (base SHA from A pending). **No production code moved yet.**
-Evidence tags: `[A]` static
+alignment update. **Official base sent by A:**
+`5c49ec5b8b3f47e7f320d38bb1bd602464818dad` / tree
+`726b60bcb474ed0cd9f7046d2b1cefcfd4eb79f7` (contains `67d85ffe`, `dd8a3030`,
+`6e501f59`, ESC-A `166daa3c`, IMPL-2 `ac8e238d`, hygiene `c5f00943`, and
+PS5.1-safe gates). STEP 2 is conditionally pending the REFACTOR-3 source-pin
+registry rebase tip; `wt/refactor2-kmd` will then rebase onto it dropping the
+local rehearsal cherry-pick `23c8cc22` while keeping the checker `8304e04b` and
+this plan. **No production code moved yet.** Evidence tags: `[A]` static
 inventory/design only; no VM, GPU, or hardware claims. **Base:** `integ/kmd-stack` composition tip
 `28381753d95610c79b7c7a35ebb8548a69571873` (tree
-`542251cd49d9acd9e690ef9a1e525e5fa8a0cd59`). Worktree:
+`542251cd49d9acd9e690ef9a1e525e5fa8a0cd59`); **official STEP 2 base**
+`5c49ec5b` (tree `726b60bc`). Worktree:
 `/home/pepe/nvdriver-wt/refactor2-kmd` (branch `wt/refactor2-kmd`).
 
 **Scope:** `kernel-wddm/src/hw_exec.rs`, `gsp_session.rs`,
@@ -46,8 +49,12 @@ Every STEP 2 commit is a move or a mechanical helper extraction only:
   `tools/audit_debug_break_sites.py` remain `new=0`/strict-clean; baselines
   shrink only, never hand-edited.
 
-## 2. Inventory at base `28381753` `[A]`
+## 2. Inventory at official base `5c49ec5b` `[A]`
 
+Re-baselined against `5c49ec5b`: all five target files and the three
+`gsp_session/ampere_s2_*` files are byte-identical to `28381753` (`git diff`
+empty for those paths), so the line counts, blob prefixes, `unsafe`, klog, and
+public-item counts below are unchanged and verified for `5c49ec5b`.
 Line counts, blob prefixes, production `unsafe` keyword counts (comment/string
 blanked via `audit_panic_sites.strip_comments_and_strings`), klog call-site
 counts, and public/crate-relevant item counts:
@@ -373,17 +380,18 @@ read-only to this lane. `[A]`
 | IMPL-2 HWQ — `wt/impl2-hwq-2838` (`/home/pepe/nvdriver-wt/impl2-hwq-2838`, HEAD `ac8e238d`) | Committed `kernel-wddm/src/dxgk.rs` only among kernel files (plus core `hw_queue_model`, docs, tools) | **No target-file overlap.** `dxgk.rs` call sites/imports preserved by facades; compose/confirm before STEP 2 |
 | PS5.1 validation — `wt/ps51-validate-fix` (`/home/pepe/nvdriver-wt/ps51-validate-fix`, `6e501f59`) | `tools/build_sys.ps1`, `tools/validate_all.ps1` only | **No source overlap.** Do not edit; use composed validation scripts for gates |
 | REFACTOR-1 `dxgk.rs` — `wt/refactor1-dxgk` (`/home/pepe/nvdriver-wt/refactor1-dxgk`, plan commit `a66bd704`) | `docs/DXGK_SPLIT_PLAN.md` plan only; owns `dxgk.rs` and `dxgk/**` | **No target-file overlap** by exclusion. Shared boundary: dxgk keeps calling our facade paths; coordinate the single final generated-doc regen and line-reference audits after both lanes land; no simultaneous `lib.rs` edits needed (module names unchanged) |
-| REFACTOR-3 source-pin registry — `wt/refactor3-core` (registry `c799db14`; accepted docs tip `01fdaf04`, composed at `23c8cc22`; rejected `78f465ac` excluded) | `tools/source_pin_registry.{py,tsv}`, `docs/SOURCE_PIN_REGISTRY.md`, `docs/REFACTOR3_CORE_SPLIT_PLAN.md`, `src/nvidia/tests/support/source_pins.rs`, test pin migrations (except `gate5_review.rs`, R4-owned) | **No target-file overlap.** Composed; each split commit updates only its own row third column and runs `python3 tools/source_pin_registry.py --check --json`; never edit pin needles/test names; `gate5_review.rs` wiring stays R4-owned |
+| REFACTOR-3 source-pin registry — `wt/refactor3-core` (registry `c799db14`; accepted docs tip `01fdaf04`; rebasing onto official base `5c49ec5b`, tip pending A) | `tools/source_pin_registry.{py,tsv}`, `docs/SOURCE_PIN_REGISTRY.md`, `docs/REFACTOR3_CORE_SPLIT_PLAN.md`, `src/nvidia/tests/support/source_pins.rs`, test pin migrations (except `gate5_review.rs`, R4-owned) | **No target-file overlap.** Await R3 rebase tip, then rebase this branch onto it (drop local cherry-pick `23c8cc22`, keep `8304e04b` + plan); each split commit updates only its own row third column and runs `python3 tools/source_pin_registry.py --check --json`; never edit pin needles/test names; `gate5_review.rs` wiring stays R4-owned |
 
 If any lane's dirty diff grows into our five files before STEP 2, pause and
 re-plan the affected portion; never resolve a conflict by blind ours/theirs.
 
 ## 6. STEP 2 execution order and gates (after B accepts + lanes composed) `[A]`
 
-1. **Compose/rebase** accepted lane changes (especially vblank frame-fix
-   `67d85ffe` and the composed REFACTOR-3 source-pin registry `23c8cc22` /
-   docs `01fdaf04`) into the worktree; record new base SHA and recheck conflict
-   map.
+1. **Rebase onto the official composed base** `5c49ec5b` plus the REFACTOR-3
+   source-pin registry rebase tip (pending A; drop local rehearsal cherry-pick
+   `23c8cc22`, keep `8304e04b` + plan); recheck this conflict map. Official
+   base already includes `67d85ffe` (`init_in_place` single `#[inline(never)]`
+   + adjacent `// SAFETY:` comment), ESC-A, IMPL-2, hygiene, and PS5.1 gates.
 2. **Facade skeletons + pure moves, one owner per commit** in this order:
    `admin` -> `vblank_chain` -> `hw_exec` -> `gsp_session` -> `gsp_session/ampere`
    (smallest dependency-first, preserving original files as facades; move
@@ -396,8 +404,9 @@ re-plan the affected portion; never resolve a conflict by blind ours/theirs.
    `execute_fsp_and_gsp_handshake`, `handle_admin_rm_control_nvos54`, then the
    other >200-line functions in §2.1 if B approves. Each extraction preserves
    operation order, returns, klog/SAFE/IRQL comments and unsafe blocks.
-4. **Final single generator regen commit** (only after acceptance): run each
-   registered generator (`audit_kernel_stack_frames.py`,
+4. **No per-lane generated-doc regen** (Helper 1 does ONE regen at landing).
+   If acceptance instead requires the final single generator regen commit,
+   run each registered generator (`audit_kernel_stack_frames.py`,
    `audit_irql_docs.py`, `audit_unsafe_safety.py`, `audit_klog_budget.py`,
    `audit_blocking_calls.py`, `audit_synthetic_events.py`,
    `audit_pci_bus_touch.py`, `audit_debug_break_sites.py`, `audit_klog_tags.py`,
