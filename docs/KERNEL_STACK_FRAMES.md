@@ -10,11 +10,15 @@ may only shrink, regenerate with `--write-baseline` after fixing findings).
 Heuristic per-function stack estimate over `kernel-wddm/src/**` and the
 no_std core (`src/nvidia/src/**`, `src/common/abi/src/**`): by-value
 `let` locals (explicit type annotations, array literals with consts
-resolved in-file, struct literals / calls with known return types) plus
-the declared return type. Named-type sizes come from repo-wide
-`size_of::<T>() == N` layout proofs. Alignment and register saves are
+resolved in-file or cross-file for kernel source, struct literals / calls
+with known return types) plus the declared return type. Named-type sizes
+come from repo-wide `size_of::<T>() == N` layout proofs. Kernel callers
+also conservatively add non-`#[inline(never)]` callee own-frame estimates
+(one level; inline-derived findings require >1024 B) and known large
+by-value field-assignment temporaries. Alignment and register saves are
 ignored. Thresholds: >768 B WARN (`over_768`), >1024 B FAIL class
-(`over_1024`); `#[inline(never)]` boundaries are noted per function.
+(`over_1024`); `#[inline(never)]` boundaries are noted per function and
+block inline propagation into callers.
 
 Totals: 355 files scanned, 0 findings (0 baselined, 0 new, 0 stale baseline entries).
 

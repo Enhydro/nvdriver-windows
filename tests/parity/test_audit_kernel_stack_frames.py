@@ -86,6 +86,59 @@ mod tests {
 """
 
 
+CROSS_FILE_CONST = """\
+pub const RETAINED_BYTES: usize = 800;
+"""
+
+CROSS_FILE_USE = """\
+pub fn snapshot() {
+    let mut buf = [0u8; crate::defs::RETAINED_BYTES];
+    let _ = &mut buf;
+}
+"""
+
+FIELD_ASSIGN_CTOR = """\
+pub struct BigList { data: [u8; 1560] }
+const _: () = assert!(core::mem::size_of::<BigList>() == 1560);
+impl BigList {
+    pub fn new() -> Self { Self { data: [0; 1560] } }
+}
+pub struct Holder { pub list: BigList }
+impl Holder {
+    pub fn init(&mut self) {
+        self.list = BigList::new();
+    }
+}
+"""
+
+INLINE_CALLEE = """\
+pub fn big_callee() {
+    let buf = [0u8; 700];
+    let _ = &buf;
+}
+
+pub fn big_caller() {
+    let frame = [0u8; 400];
+    big_callee();
+    let _ = &frame;
+}
+"""
+
+INLINE_CALLEE_BLOCKED = """\
+#[inline(never)]
+pub fn big_callee() {
+    let buf = [0u8; 700];
+    let _ = &buf;
+}
+
+pub fn big_caller() {
+    let frame = [0u8; 400];
+    big_callee();
+    let _ = &frame;
+}
+"""
+
+
 def make_root(base: Path, src: str = CLEAN) -> Path:
     write(base, "kernel-wddm/src/demo.rs", src)
     return base
@@ -127,6 +180,35 @@ class SyntheticTreeTests(unittest.TestCase):
         self.assertEqual(finding["kind"], "over_768")
         self.assertEqual(finding["estimate_bytes"], 812)
         self.assertTrue(finding["inline_never"])
+
+    def test_cross_file_const_array_is_resolved(self) -> None:
+        write(self.root, "kernel-wddm/src/defs.rs", CROSS_FILE_CONST)
+        write(self.root, "kernel-wddm/src/demo.rs", CROSS_FILE_USE)
+        report = self.audit()
+        finding = by_fn(report)["snapshot"]
+        self.assertEqual(finding["kind"], "over_768")
+        self.assertIn("buf:800", finding["contributors"])
+
+    def test_field_assignment_constructor_temp_is_charged(self) -> None:
+        write(self.root, "kernel-wddm/src/demo.rs", FIELD_ASSIGN_CTOR)
+        report = self.audit()
+        finding = by_fn(report)["init"]
+        self.assertEqual(finding["kind"], "over_1024")
+        self.assertIn("field_assign:1560", finding["contributors"])
+
+    def test_inlined_callee_frame_is_propagated_to_kernel_caller(self) -> None:
+        write(self.root, "kernel-wddm/src/demo.rs", INLINE_CALLEE)
+        report = self.audit()
+        finding = by_fn(report)["big_caller"]
+        self.assertEqual(finding["kind"], "over_1024")
+        self.assertIn("inline:big_callee:700", finding["contributors"])
+        self.assertNotIn("big_callee", by_fn(report))
+
+    def test_inline_never_blocks_callee_propagation(self) -> None:
+        write(self.root, "kernel-wddm/src/demo.rs", INLINE_CALLEE_BLOCKED)
+        report = self.audit()
+        self.assertEqual(report["findings"], [])
+        self.assertTrue(report["ok"])
 
     def test_struct_return_counts(self) -> None:
         write(self.root, "kernel-wddm/src/demo.rs", STRUCT_RETURN)

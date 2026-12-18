@@ -18,10 +18,19 @@ estimates each function's frame from its by-value locals:
   or the function return-type table (by-value struct returns);
 - the function's own declared return type when resolvable.
 
+Kernel-side inlining-aware additions (documented heuristic):
+- cross-file integer consts resolve array counts (e.g. EDID snapshots);
+- kernel-wddm/src field assignments from by-value constructors with a
+  known layout size are charged as a possible stack temporary;
+- a kernel caller adds the own-frame estimate of each non-
+  ``#[inline(never)]`` callee (one level, conservative), emitting only
+  FAIL-class (>1024 B) inline-derived findings so non-inlined calls do
+  not create WARN noise. Core model findings keep the proof-table path.
+
 Alignment/padding and register saves are ignored (documented
 heuristic): the estimate is a deterministic lower-bound-style sum of
 named local sizes. ``#[inline(never)]`` boundaries are reported per
-function (``inline_never``) but do not discount the estimate.
+function (``inline_never``) and block inline propagation into callers.
 
 Thresholds: estimate > 1024 bytes = ``over_1024`` (FAIL class),
 768 < estimate <= 1024 = ``over_768`` (WARN class). Findings are
@@ -80,8 +89,37 @@ LET_RE = re.compile(
     r"(?:=\s*((?:\[[^\]]*\]|[^;])*))?;"
 )
 ARRAY_LITERAL_RE = re.compile(
-    r"\[\s*[^;\[\]]*?;\s*([A-Za-z_][A-Za-z0-9_]*|[0-9][0-9_]*|0x[0-9a-fA-F_]+)\s*\]"
+    r"\[\s*[^;\[\]]*?;\s*((?:[A-Za-z_][A-Za-z0-9_]*::)*[A-Za-z_][A-Za-z0-9_]*|[0-9][0-9_]*|0x[0-9a-fA-F_]+)\s*\]"
 )
+LET_TUPLE_CALL_RE = re.compile(
+    r"\blet\s+\(([^)]*)\)\s*(?::\s*([^=;]+?))?\s*=\s*([^;]+);"
+)
+FIELD_ASSIGN_RE = re.compile(
+    r"\.[A-Za-z_][A-Za-z0-9_]*\s*=\s*([^;]+);"
+)
+CALL_EXPR_RE = re.compile(
+    r"([A-Za-z_][A-Za-z0-9_:]*)\s*(?:::\s*([A-Za-z_][A-Za-z0-9_]*))?\s*\("
+)
+CALL_NAME_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+CALL_KEYWORDS = {
+    "if", "while", "for", "match", "loop", "return", "sizeof", "size_of",
+    "align_of", "assert", "assert_eq", "debug_assert", "debug_assert_eq",
+    "write_bytes", "write_volatile", "write_unaligned", "read_unaligned",
+    "copy_nonoverlapping", "addr_of", "addr_of_mut", "from_raw_parts",
+    "from_raw_parts_mut", "transmute", "transmute_copy", "Some", "Ok", "Err",
+    "None", "Self", "u8", "u16", "u32", "u64", "usize", "i32", "i64", "bool",
+}
+PROPAGATE_MIN_BYTES = 64
+# Host-measured by-value layout sizes for kernel-reachable large types whose
+# core structs have no local `size_of` proof. Used only for the kernel-side
+# inlining/assignment estimate (core model findings keep the proof-table path).
+KERNEL_LAYOUT_HINTS = {
+    "ModeList": 1560,
+    "SubmitValidator": 304,
+    "BaseBlock": 348,
+    "CtaBlock": 432,
+    "Extension": 432,
+}
 CONST_INT_RE = re.compile(
     r"\bconst\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:usize|u32|u64|i32|u16|isize)\s*=\s*"
     r"(0x[0-9a-fA-F_]+|[0-9][0-9_]*)\s*;"
@@ -164,6 +202,7 @@ def type_size(
     size_table: Dict[str, int],
     const_ints: Dict[str, int],
     depth: int = 0,
+    allow_result: bool = False,
 ) -> Optional[int]:
     """Deterministic size estimate for a Rust type; None = unknown."""
     if depth > 8:
@@ -177,18 +216,24 @@ def type_size(
         inner_match = re.match(r"\[\s*(.+?)\s*;\s*([^;\]]+)\s*\]$", t, re.DOTALL)
         if not inner_match:
             return None
-        elem = type_size(inner_match.group(1), size_table, const_ints, depth + 1)
+        elem = type_size(
+            inner_match.group(1), size_table, const_ints, depth + 1, allow_result
+        )
         count_token = inner_match.group(2).strip()
         count = parse_int(count_token)
         if count is None:
             count = const_ints.get(count_token)
+        if count is None:
+            count = const_ints.get(count_token.rsplit("::", 1)[-1])
         if elem is None or count is None:
             return None
         return elem * count
     if t.startswith("(") and t.endswith(")"):
         total = 0
         for part in _split_top_level(t[1:-1]):
-            part_size = type_size(part, size_table, const_ints, depth + 1)
+            part_size = type_size(
+                part, size_table, const_ints, depth + 1, allow_result
+            )
             if part_size is None:
                 return None
             total += part_size
@@ -197,8 +242,27 @@ def type_size(
     if generic:
         head = generic.group(1).rsplit("::", 1)[-1]
         if head == "Option":
-            inner = type_size(generic.group(2), size_table, const_ints, depth + 1)
+            inner = type_size(
+                generic.group(2), size_table, const_ints, depth + 1, allow_result
+            )
             return None if inner is None else inner + 8
+        if head == "Result" and allow_result:
+            parts = _split_top_level(generic.group(2))
+            if not parts:
+                return None
+            inner = type_size(
+                parts[0], size_table, const_ints, depth + 1, allow_result
+            )
+            if inner is None:
+                return None
+            err = (
+                type_size(
+                    parts[1], size_table, const_ints, depth + 1, allow_result
+                )
+                if len(parts) > 1
+                else 0
+            )
+            return max(inner, err or 0) + 8
         if head in PRIMITIVE_SIZES:
             return PRIMITIVE_SIZES[head]
         if head in size_table:
@@ -251,26 +315,76 @@ def collect_return_types(files: List[Path], root: Path) -> Dict[str, str]:
     return returns
 
 
-def scan_file(
+def collect_const_ints(files: List[Path]) -> Dict[str, int]:
+    """Repo-wide integer consts (cross-module array counts like EDID bytes)."""
+    consts: Dict[str, int] = {}
+    for path in files:
+        text = audit_model_wiring.strip_comments_and_strings(
+            path.read_text(encoding="utf-8", errors="replace")
+        )
+        for match in CONST_INT_RE.finditer(text):
+            value = parse_int(match.group(2))
+            if value is not None:
+                consts.setdefault(match.group(1), value)
+    return consts
+
+
+def _call_or_struct_size(
+    expr: str,
+    size_table: Dict[str, int],
+    const_ints: Dict[str, int],
+    return_types: Dict[str, str],
+    allow_result: bool = False,
+) -> Optional[int]:
+    """Conservative by-value size for a call/struct expression."""
+    text = expr.strip()
+    if not text:
+        return None
+    struct_match = re.match(r"([A-Za-z_][A-Za-z0-9_:]*)\s*\{", text)
+    if struct_match:
+        return type_size(
+            struct_match.group(1), size_table, const_ints, 0, allow_result
+        )
+    call_match = re.match(r"([A-Za-z_][A-Za-z0-9_:]*)\s*\(", text)
+    if not call_match:
+        return None
+    callee = call_match.group(1)
+    segments = callee.split("::")
+    fn_name = segments[-1]
+    if len(segments) >= 2:
+        owner = segments[-2]
+        owner_size = type_size(owner, size_table, const_ints, 0, allow_result)
+        if owner_size is not None:
+            return owner_size
+    if fn_name in return_types:
+        return type_size(
+            return_types[fn_name], size_table, const_ints, 0, allow_result
+        )
+    return None
+
+
+def scan_file_records(
     root: Path,
     path: Path,
     size_table: Dict[str, int],
     return_types: Dict[str, str],
+    repo_consts: Dict[str, int],
+    kernel_mode: bool = True,
 ) -> List[Dict[str, object]]:
-    """Flagged functions (estimate > WARN_BYTES) in one source file."""
+    """Per-function own-frame records in one source file (all sizes)."""
     rel = path.relative_to(root).as_posix()
     if path.name == "tests.rs":
         return []
     raw = path.read_text(encoding="utf-8", errors="replace")
     cleaned = audit_model_wiring.strip_comments_and_strings(raw)
     spans = audit_model_wiring.cfg_block_spans(cleaned)
-    const_ints: Dict[str, int] = {}
+    const_ints: Dict[str, int] = dict(repo_consts) if kernel_mode else {}
     for match in CONST_INT_RE.finditer(cleaned):
         value = parse_int(match.group(2))
         if value is not None:
             const_ints[match.group(1)] = value
     raw_lines = raw.splitlines()
-    findings: List[Dict[str, object]] = []
+    records: List[Dict[str, object]] = []
     for match in FN_RE.finditer(raw):
         if audit_model_wiring._in_spans(match.start(), spans, True):
             continue
@@ -290,7 +404,9 @@ def scan_file(
             init = (let_match.group(3) or "").strip()
             size: Optional[int] = None
             if annotation:
-                size = type_size(annotation, size_table, const_ints)
+                size = type_size(
+                    annotation, size_table, const_ints, 0, kernel_mode
+                )
             if size is None and init:
                 array_match = ARRAY_LITERAL_RE.search(init)
                 if array_match:
@@ -298,6 +414,8 @@ def scan_file(
                     count = parse_int(count_token)
                     if count is None:
                         count = const_ints.get(count_token)
+                    if count is None:
+                        count = const_ints.get(count_token.rsplit("::", 1)[-1])
                     elem_text = init[:array_match.start()]
                     elem_size = 1
                     suffix = re.search(r"\b\d+\s*(u8|i8|u16|i16|u32|i32|f32|u64|i64|f64)\b", elem_text)
@@ -306,39 +424,140 @@ def scan_file(
                     if count is not None:
                         size = elem_size * count
                 if size is None:
-                    struct_match = re.match(r"([A-Za-z_][A-Za-z0-9_:]*)\s*(?:::|[{(\[].*)", init, re.DOTALL)
-                    call_match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", init)
-                    type_name = None
-                    if struct_match and ("{" in init or "::" in init):
-                        type_name = struct_match.group(1)
-                    elif call_match and call_match.group(1) in return_types:
-                        size = type_size(
-                            return_types[call_match.group(1)], size_table, const_ints
-                        )
-                    if size is None and type_name:
-                        size = type_size(type_name, size_table, const_ints)
+                    size = _call_or_struct_size(
+                        init, size_table, const_ints, return_types, kernel_mode
+                    )
             if size:
                 estimate += size
                 counted.append(f"{local_name}:{size}")
+        if kernel_mode:
+            # Destructured `let (a, b) = validate(...)` by-value returns.
+            for tuple_match in LET_TUPLE_CALL_RE.finditer(body):
+                annotation = (tuple_match.group(2) or "").strip() or None
+                init = (tuple_match.group(3) or "").strip()
+                size = (
+                    type_size(annotation, size_table, const_ints, 0, kernel_mode)
+                    if annotation
+                    else None
+                )
+                if size is None:
+                    size = _call_or_struct_size(
+                        init, size_table, const_ints, return_types, kernel_mode
+                    )
+                if size:
+                    names = ",".join(p.strip() for p in tuple_match.group(1).split(","))
+                    estimate += size
+                    counted.append(f"tuple({names}):{size}")
+            # Field assignments from by-value constructors can materialize a
+            # stack temp (e.g. `self.list = ModeList::new()`); count known RHS.
+            for field_match in FIELD_ASSIGN_RE.finditer(body):
+                rhs = field_match.group(1).strip()
+                if not rhs or "(" not in rhs and "{" not in rhs:
+                    continue
+                size = _call_or_struct_size(
+                    rhs, size_table, const_ints, return_types, kernel_mode
+                )
+                if size:
+                    estimate += size
+                    counted.append(f"field_assign:{size}")
         own_return = return_types.get(name)
         if own_return and own_return != "()":
-            return_size = type_size(own_return, size_table, const_ints)
+            return_size = type_size(
+                own_return, size_table, const_ints, 0, kernel_mode
+            )
             if return_size:
                 estimate += return_size
                 counted.append(f"return:{return_size}")
-        if estimate > WARN_BYTES:
-            kind = "over_1024" if estimate > FAIL_BYTES else "over_768"
-            findings.append(
-                {
-                    "file": rel,
-                    "line": line_idx + 1,
-                    "fn": name,
-                    "kind": kind,
-                    "estimate_bytes": estimate,
-                    "inline_never": inline_never,
-                    "contributors": counted,
-                }
-            )
+        calls: Set[str] = set()
+        for call_match in CALL_NAME_RE.finditer(body):
+            callee_name = call_match.group(1)
+            if callee_name not in CALL_KEYWORDS:
+                calls.add(callee_name)
+        records.append(
+            {
+                "file": rel,
+                "line": line_idx + 1,
+                "fn": name,
+                "inline_never": inline_never,
+                "own_estimate": estimate,
+                "contributors": counted,
+                "calls": calls,
+            }
+        )
+    return records
+
+
+def make_record_finding(
+    record: Dict[str, object],
+    extra_contrib: List[str],
+) -> Optional[Dict[str, object]]:
+    own = int(record["own_estimate"])
+    total = own + sum(
+        int(c.rsplit(":", 1)[1])
+        for c in extra_contrib
+        if c.startswith("inline:") and c.rsplit(":", 1)[1].isdigit()
+    )
+    # Inline-derived estimates are conservative (they may over-attribute a
+    # non-inlined call), so only FAIL-class (>1024) inline findings are
+    # emitted; direct own-local WARN findings keep the original threshold.
+    if own <= WARN_BYTES and total <= FAIL_BYTES:
+        return None
+    if total <= WARN_BYTES:
+        return None
+    kind = "over_1024" if total > FAIL_BYTES else "over_768"
+    return {
+        "file": record["file"],
+        "line": record["line"],
+        "fn": record["fn"],
+        "kind": kind,
+        "estimate_bytes": total,
+        "own_estimate_bytes": own,
+        "inline_never": record["inline_never"],
+        "contributors": list(record["contributors"]) + extra_contrib,
+    }
+
+
+def apply_kernel_inline_propagation(
+    kernel_records: List[Dict[str, object]],
+    all_records_ext: List[Dict[str, object]],
+    core_records_old: List[Dict[str, object]],
+) -> List[Dict[str, object]]:
+    """Conservative one-level inlined-callee totals for kernel-wddm source.
+
+    Only a callee's own by-value stack estimate is attributed to a kernel
+    caller, and only when the callee is not `#[inline(never)]`; core model
+    records keep the proof-table-only estimate so existing findings do not
+    change.
+    """
+    by_name: Dict[str, List[Dict[str, object]]] = {}
+    for record in all_records_ext:
+        by_name.setdefault(str(record["fn"]), []).append(record)
+    findings: List[Dict[str, object]] = []
+    for record in kernel_records:
+        extra: List[str] = []
+        for callee_name in sorted(record["calls"]):
+            if callee_name == record["fn"]:
+                continue
+            candidates = [
+                c
+                for c in by_name.get(callee_name, [])
+                if not c["inline_never"] and id(c) != id(record)
+            ]
+            if not candidates:
+                continue
+            best = max(int(c["own_estimate"]) for c in candidates)
+            if best >= PROPAGATE_MIN_BYTES:
+                extra.append(f"inline:{callee_name}:{best}")
+        finding = make_record_finding(record, extra)
+        if finding is not None:
+            findings.append(finding)
+    for record in core_records_old:
+        finding = make_record_finding(record, [])
+        if finding is not None:
+            findings.append(finding)
+    findings.sort(
+        key=lambda f: (str(f["file"]), int(f["line"]), str(f["fn"]))
+    )
     return findings
 
 
@@ -369,12 +588,29 @@ def audit_kernel_stack_frames(
     baseline_keys = load_baseline(baseline_file) if baseline_present else set()
     files = iter_rs_files(base)
     size_table = build_size_table(base, files)
+    ext_size_table = dict(size_table)
+    ext_size_table.update(KERNEL_LAYOUT_HINTS)
     return_types = collect_return_types(files, base)
-    findings: List[Dict[str, object]] = []
+    repo_consts = collect_const_ints(files)
+    all_records_ext: List[Dict[str, object]] = []
+    kernel_records: List[Dict[str, object]] = []
+    core_records_old: List[Dict[str, object]] = []
     for path in files:
-        findings.extend(scan_file(base, path, size_table, return_types))
-    findings.sort(
-        key=lambda f: (str(f["file"]), int(f["line"]), str(f["fn"]))
+        rel = path.relative_to(base).as_posix()
+        ext_records = scan_file_records(
+            base, path, ext_size_table, return_types, repo_consts, kernel_mode=True
+        )
+        all_records_ext.extend(ext_records)
+        if rel.startswith("kernel-wddm/"):
+            kernel_records.extend(ext_records)
+        else:
+            core_records_old.extend(
+                scan_file_records(
+                    base, path, size_table, return_types, {}, kernel_mode=False
+                )
+            )
+    findings = apply_kernel_inline_propagation(
+        kernel_records, all_records_ext, core_records_old
     )
     new_findings = [f for f in findings if gap_key(f) not in baseline_keys]
     baselined = [f for f in findings if gap_key(f) in baseline_keys]
@@ -441,11 +677,15 @@ def render_markdown(report: Dict[str, object]) -> str:
         "Heuristic per-function stack estimate over `kernel-wddm/src/**` and the",
         "no_std core (`src/nvidia/src/**`, `src/common/abi/src/**`): by-value",
         "`let` locals (explicit type annotations, array literals with consts",
-        "resolved in-file, struct literals / calls with known return types) plus",
-        "the declared return type. Named-type sizes come from repo-wide",
-        "`size_of::<T>() == N` layout proofs. Alignment and register saves are",
+        "resolved in-file or cross-file for kernel source, struct literals / calls",
+        "with known return types) plus the declared return type. Named-type sizes",
+        "come from repo-wide `size_of::<T>() == N` layout proofs. Kernel callers",
+        "also conservatively add non-`#[inline(never)]` callee own-frame estimates",
+        "(one level; inline-derived findings require >1024 B) and known large",
+        "by-value field-assignment temporaries. Alignment and register saves are",
         "ignored. Thresholds: >768 B WARN (`over_768`), >1024 B FAIL class",
-        "(`over_1024`); `#[inline(never)]` boundaries are noted per function.",
+        "(`over_1024`); `#[inline(never)]` boundaries are noted per function and",
+        "block inline propagation into callers.",
         "",
         f"Totals: {totals['files_scanned']} files scanned, {totals['findings']} findings "
         f"({totals['baselined_findings']} baselined, {totals['new_findings']} new, "
