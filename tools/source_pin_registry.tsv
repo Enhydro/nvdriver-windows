@@ -48,7 +48,7 @@ src/nvidia/src/gpu/pcie_aspm_aer/aer.rs	src/nvidia/src/gpu/pcie_aspm_aer/aer.rs
 src/nvidia/src/gpu/pcie_aspm_aer/aspm.rs	src/nvidia/src/gpu/pcie_aspm_aer/aspm.rs
 src/nvidia/src/gpu/power_lifecycle_model.rs	src/nvidia/src/gpu/power_lifecycle_model.rs
 src/nvidia/src/gpu/telemetry_snapshot_codec/snapshot_payload.rs	src/nvidia/src/gpu/telemetry_snapshot_codec/snapshot_payload.rs
-src/nvidia/src/gpu/vidmm_model.rs	src/nvidia/src/gpu/vidmm_model.rs
+src/nvidia/src/gpu/vidmm_model.rs	src/nvidia/src/gpu/vidmm_model.rs	src/nvidia/src/gpu/vidmm_model/constants.rs,src/nvidia/src/gpu/vidmm_model/types.rs,src/nvidia/src/gpu/vidmm_model/allocator.rs,src/nvidia/src/gpu/vidmm_model/paging.rs,src/nvidia/src/gpu/vidmm_model/model.rs,src/nvidia/src/gpu/vidmm_model/translate.rs
 src/nvidia/src/gpu/vram_vaspace_model/tests.rs	src/nvidia/src/gpu/vram_vaspace_model/tests.rs
 src/nvidia/src/optin_state.rs	src/nvidia/src/optin_state.rs
 src/nvidia/src/rmapi/controls.rs	src/nvidia/src/rmapi/controls.rs
