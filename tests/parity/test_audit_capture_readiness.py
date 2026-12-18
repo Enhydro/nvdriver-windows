@@ -341,12 +341,15 @@ class RealRepoTests(unittest.TestCase):
         self.assertTrue(report["ok"], report["new_violations"])
         self.assertEqual(report["new_violations"], [])
         self.assertEqual(report["totals"]["baseline_stale"], 0)
-        self.assertGreaterEqual(report["totals"]["sites"], 16)
+        # Sites floor lowered 16 -> 11 after the ESC F4/F9 allocation fix
+        # removed the five escape_f4_unchecked_round sites (shrink only).
+        self.assertGreaterEqual(report["totals"]["sites"], 11)
         self.assertFalse(report["capture_ready"])
         self.assertFalse(report["escape_gates"]["escape_f1"]["closed"])
         self.assertTrue(report["escape_gates"]["escape_f2"]["closed"])
         self.assertTrue(report["escape_gates"]["escape_f3"]["closed"])
-        self.assertFalse(report["escape_gates"]["escape_f4"]["closed"])
+        # F4 gate closes once its unchecked-rounding sites are gone (F4/F9 fix).
+        self.assertTrue(report["escape_gates"]["escape_f4"]["closed"])
         self.assertFalse(report["escape_gates"]["escape_f7"]["closed"])
         self.assertEqual(report["synthetic_events"]["allowlisted_display_only"], 1)
         self.assertNotIn("capture_injection", report["totals"]["by_kind"])

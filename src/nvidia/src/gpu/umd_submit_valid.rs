@@ -138,6 +138,32 @@ impl SubmitValidator {
         }
     }
 
+    /// Removes one registered allocation handle (F9 unwind for a
+    /// partially-failed `CreateAllocation`). Returns `false` when the
+    /// handle was not registered, so callers may invoke it
+    /// unconditionally for allocations that took the register path.
+    pub fn unregister_alloc(&mut self, handle: u32) -> bool {
+        if handle == 0 {
+            return false;
+        }
+        let Some(live) = self.handles.get(..self.handle_count) else {
+            return false;
+        };
+        let Some(pos) = live.iter().position(|&h| h == handle) else {
+            return false;
+        };
+        self.handle_count -= 1;
+        let last = self.handle_count;
+        let tail = self.handles.get(last).copied().unwrap_or(0);
+        if let Some(slot) = self.handles.get_mut(pos) {
+            *slot = tail;
+        }
+        if let Some(slot) = self.handles.get_mut(last) {
+            *slot = 0;
+        }
+        true
+    }
+
     fn owns(&self, handle: u32) -> bool {
         self.handles
             .iter()

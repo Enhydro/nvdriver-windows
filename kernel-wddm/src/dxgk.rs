@@ -101,7 +101,10 @@ use nv_win_core::rmapi::{
     fill_page_table_level_desc, fill_query_segment4_header, fill_segment_descriptor4,
     fill_umdriver_private_vram, RmServer,
 };
-use nv_win_core::wddm_state::{WddmAllocationDesc, WddmState};
+use nv_win_core::wddm_state::{
+    page_round_up_checked, validate_create_allocation_count, WddmAllocationDesc, WddmState,
+    MAX_WDDM_CREATE_ALLOCATION_COUNT,
+};
 
 /// Kernel `dxgkrnl!DxgkInitialize` entry function returned by `\Device\DxgKrnl`
 /// internal IOCTL `0x00230047` (or fallback `0x0023003F`).
@@ -4722,6 +4725,54 @@ const WARP_ALLOC_PRIV_SIZE_DWORD: usize = 6;
 /// Sanity cap for a WARP surface (1 GiB); larger values are ignored and fall back to one page.
 const WARP_ALLOC_MAX_BYTES: u32 = 0x4000_0000;
 
+/// F9 unwind for a partially-failed `DxgkDdiCreateAllocation`: destroys
+/// every completed iteration in `created` (validator registration,
+/// model entry, pool wrapper, in reverse order) plus the optional
+/// in-flight model handle whose wrapper allocation failed. Entries in
+/// `created` beyond the completed prefix are never touched: their
+/// `h_allocation` fields were not yet written by this call.
+///
+/// IRQL: PASSIVE_LEVEL [D] (only called from the CreateAllocation DDI
+/// failure exits below; the model destroys briefly raise to DISPATCH
+/// under `state_lock`, exactly like the create path, and the pool
+/// frees run at PASSIVE).
+///
+/// # Safety
+/// `created` must be the prefix of the allocation-info array whose
+/// iterations completed (each has `h_allocation` set to a wrapper this
+/// call allocated and has not published on a success return).
+#[inline(never)]
+// SAFETY: `created`/`pending_handle` contract in the doc comment above.
+unsafe fn unwind_create_allocation(
+    ctx: &mut WddmAdapterContext,
+    created: &mut [DxgkAllocationInfo],
+    pending_handle: Option<u32>,
+) {
+    if let Some(handle) = pending_handle {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        let _ = ctx.wddm_state.destroy_allocation(handle);
+    }
+    for info in created.iter_mut().rev() {
+        let raw = info.h_allocation;
+        if raw.is_null() {
+            continue;
+        }
+        info.h_allocation = core::ptr::null_mut();
+        // SAFETY: raw is a wrapper allocated by this call and not yet published; the handle is read before the block is freed below
+        let handle = unsafe { (*raw.cast::<WddmAllocationWrapper>()).handle };
+        let _ = ctx.submit_validator.unregister_alloc(raw as usize as u32);
+        {
+            // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
+            let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+            let _ = ctx.wddm_state.destroy_allocation(handle);
+        }
+        // SAFETY: matching ExAllocatePool2 wrapper block, freed exactly once here
+        unsafe { ExFreePoolWithTag(raw, NVWIN_POOL_TAG) };
+    }
+}
+
+/// `DxgkDdiCreateAllocation`. IRQL: PASSIVE_LEVEL [D].
 unsafe extern "system" fn dxgk_ddi_create_allocation(
     miniport_device_context: Pvoid,
     args: Pvoid,
@@ -4739,10 +4790,21 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
     if arg.num_allocations == 0 || arg.p_allocation_info.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
-    let count = arg.num_allocations as usize;
+    // F9: cap the count at the model allocation-table capacity before
+    // forming the info slice; an over-cap call fails before creating
+    // anything, so no unwind is needed on this exit.
+    let count = match validate_create_allocation_count(arg.num_allocations) {
+        Ok(count) => count,
+        Err(status) => return NtStatus::from_nv_status(status).raw(),
+    };
     // SAFETY: num_allocations > 0 and p_allocation_info non-null were checked immediately above; count is exactly arg.num_allocations
     let infos = unsafe { core::slice::from_raw_parts_mut(arg.p_allocation_info, count) };
     let mut first_handle: u32 = 0;
+    // F9: completed-iteration prefix + in-flight model handle, used by
+    // `unwind_create_allocation` on any mid-loop failure exit below.
+    let mut completed: usize = 0;
+    let mut pending_handle: Option<u32> = None;
+    let mut failure: Option<NtStatusRaw> = None;
 
     for info in infos.iter_mut() {
         let mut alloc_size: u64 = 0x1000;
@@ -4765,7 +4827,8 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
                 umd_private::EnvelopeVerdict::Invalid(code) => {
                     static UMDALLOC_BAD: AtomicU64 = AtomicU64::new(u64::MAX);
                     record_if_changed(&UMDALLOC_BAD, b"KdUmdBad", code, 2, code, 0, 0);
-                    return NtStatus::INVALID_PARAMETER.raw();
+                    failure = Some(NtStatus::INVALID_PARAMETER.raw());
+                    break;
                 }
                 umd_private::EnvelopeVerdict::NotEnvelope => {}
             }
@@ -4778,7 +4841,16 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
                 unsafe { core::slice::from_raw_parts(info.p_private_driver_data.cast::<u32>(), 8) };
             if w[0] == STD_ALLOC_MAGIC {
                 std_geom = Some((w[1], w[2], w[3], w[4], w[5]));
-                alloc_size = ((u64::from(w[5]) * u64::from(w[3])).max(0x1000) + 0xfff) & !0xfff;
+                // F4: both factors are u32 so the product cannot
+                // overflow u64; the checked round + segment cap deny
+                // oversized geometries instead of wrapping.
+                match page_round_up_checked((u64::from(w[5]) * u64::from(w[3])).max(0x1000)) {
+                    Ok(rounded) => alloc_size = rounded,
+                    Err(status) => {
+                        failure = Some(NtStatus::from_nv_status(status).raw());
+                        break;
+                    }
+                }
             }
         }
         if !info.p_private_driver_data.is_null() && info.private_driver_data_size >= 0x120 {
@@ -4820,7 +4892,16 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
                     sz_dx
                 };
                 if raw_sz != 0 {
-                    alloc_size = (raw_sz + 0xfff) & !0xfff;
+                    // F4: `raw_sz` is UMD-private-data-controlled; the
+                    // previous `(raw_sz + 0xfff)` overflowed `u64` and
+                    // bugchecked under `overflow-checks = true`.
+                    match page_round_up_checked(raw_sz) {
+                        Ok(rounded) => alloc_size = rounded,
+                        Err(status) => {
+                            failure = Some(NtStatus::from_nv_status(status).raw());
+                            break;
+                        }
+                    }
                 }
                 // For chunked NVGL allocations (e.g. 72 MiB split into 32 MiB chunks via `sz_hi`),
                 // `nvoglv64.dll` (`0xA7E207`) reads back `pdata[+0xCE]` to know how many bytes
@@ -4862,7 +4943,14 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
                 )
             };
             if info.size != 0 {
-                alloc_size = ((info.size as u64) + 0xfff) & !0xfff;
+                // F4: same checked round for the dxgkrnl-supplied size.
+                match page_round_up_checked(info.size as u64) {
+                    Ok(rounded) => alloc_size = rounded,
+                    Err(status) => {
+                        failure = Some(NtStatus::from_nv_status(status).raw());
+                        break;
+                    }
+                }
             } else if info.private_driver_data_size >= WARP_ALLOC_PRIV_MIN {
                 // [O] d3d10warp `UMDevice::AllocateKmMemory` private data (0x60 B, cdb on NtGdiDdDDICreateAllocation,
                 // `docs/UMD_D3D11_CONTRACT.md` 9a): dword +0x18 is the allocation byte size (texture incl. mip chain /
@@ -4871,7 +4959,10 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
                     // SAFETY: size >= WARP_ALLOC_PRIV_MIN (0x1c) checked immediately above covers dword index 6; pw points into that private data
                     unsafe { core::ptr::read_unaligned(pw.add(WARP_ALLOC_PRIV_SIZE_DWORD)) };
                 if bytes != 0 && bytes <= WARP_ALLOC_MAX_BYTES {
-                    alloc_size = (u64::from(bytes) + 0xfff) & !0xfff;
+                    // `bytes` is u32-capped above; checked round for uniformity (F4).
+                    if let Ok(rounded) = page_round_up_checked(u64::from(bytes)) {
+                        alloc_size = rounded;
+                    }
                 }
             }
             klog::record(
@@ -4920,7 +5011,10 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
                 format: 0,
             }) {
                 Ok(entry) => entry.handle,
-                Err(e) => return NtStatus::from_nv_status(e).raw(),
+                Err(e) => {
+                    failure = Some(NtStatus::from_nv_status(e).raw());
+                    break;
+                }
             }
         };
         if first_handle == 0 {
@@ -4935,7 +5029,9 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
             )
         };
         if raw.is_null() {
-            return NtStatus::INSUFFICIENT_RESOURCES.raw();
+            pending_handle = Some(handle);
+            failure = Some(NtStatus::INSUFFICIENT_RESOURCES.raw());
+            break;
         }
         // SAFETY: raw is the non-null checked pool block immediately above; wrapper fields are initialized here before the handle is returned
         unsafe {
@@ -5005,6 +5101,16 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
                 u64::from(info.private_driver_data_size),
             );
         }
+        completed += 1;
+    }
+    if let Some(status) = failure {
+        // F9: destroy everything this call created before reporting
+        // the failure; completed iterations live in `infos[..completed]`.
+        // SAFETY: `completed` counts exactly the iterations that set `h_allocation` above; `pending_handle` is the model handle whose wrapper failed
+        unsafe {
+            unwind_create_allocation(ctx, &mut infos[..completed], pending_handle);
+        }
+        return status;
     }
     if (arg.flags & 1) != 0 && arg.h_resource.is_null() && first_handle != 0 {
         arg.h_resource = (0x5245_0000usize | (first_handle as usize)) as Pvoid;
@@ -5096,6 +5202,7 @@ unsafe extern "system" fn dxgk_ddi_describe_allocation(
     NtStatus::SUCCESS.raw()
 }
 
+/// `DxgkDdiOpenAllocation`. IRQL: PASSIVE_LEVEL [D].
 unsafe extern "system" fn dxgk_ddi_open_allocation(h_device: Pvoid, args: Pvoid) -> NtStatusRaw {
     klog::record(b"DdiOpenAl", 0, 0, 0, 0);
     if h_device.is_null() || args.is_null() {
@@ -5116,8 +5223,13 @@ unsafe extern "system" fn dxgk_ddi_open_allocation(h_device: Pvoid, args: Pvoid)
             0,
         );
     }
+    // F4/F9: same count bound as CreateAllocation — refuse to form an
+    // unbounded slice from the caller-supplied count.
+    if arg.num_allocations > MAX_WDDM_CREATE_ALLOCATION_COUNT {
+        return NtStatus::INSUFFICIENT_RESOURCES.raw();
+    }
     if arg.num_allocations > 0 && !arg.p_open_allocation.is_null() {
-        // SAFETY: num_allocations > 0 and the list pointer non-null were checked immediately above; length is exactly arg.num_allocations
+        // SAFETY: num_allocations > 0 and the list pointer non-null were checked immediately above; length is exactly arg.num_allocations, capped above
         let list = unsafe {
             core::slice::from_raw_parts_mut(arg.p_open_allocation, arg.num_allocations as usize)
         };
@@ -5148,12 +5260,14 @@ unsafe extern "system" fn dxgk_ddi_open_allocation(h_device: Pvoid, args: Pvoid)
                     } else {
                         s30.max(s112)
                     };
-                    let aligned = if raw != 0 {
-                        (raw + 0xfff) & !0xfff
-                    } else {
-                        0x1000
-                    };
-                    pdata[0xce..0xd6].copy_from_slice(&aligned.to_le_bytes());
+                    // F4: checked round; an overflowing/oversized
+                    // private-data size denies the whole open instead
+                    // of wrapping (earlier items only received the
+                    // deterministic derived handle value above).
+                    match page_round_up_checked(raw) {
+                        Ok(aligned) => pdata[0xce..0xd6].copy_from_slice(&aligned.to_le_bytes()),
+                        Err(status) => return NtStatus::from_nv_status(status).raw(),
+                    }
                 }
             }
         }
@@ -8930,26 +9044,28 @@ unsafe fn ampere_boot_or_probe(
 
 /// F4/F5/F7/F8/F9 regression tests for `docs/ESCAPE_SECURITY_REVIEW.md`.
 ///
-/// CHARACTERIZATION tests: each body transcribes the exact production
-/// predicate cited in its comment (the kernel crate cannot link on a
-/// non-Windows host — see `docs/KERNEL_WDDM_HOST_CHECK.md` — so these
-/// are type-checked here and must be converted to production-path
-/// calls when the fixes extract testable seams). Each fails today
-/// under a harness that can run them.
+/// Remaining tests are CHARACTERIZATION tests transcribing the exact
+/// production predicate cited (the kernel crate cannot link on a
+/// non-Windows host — see `docs/KERNEL_WDDM_HOST_CHECK.md` — so those
+/// are type-checked here). F4/F9 now call the production pure-core
+/// helpers extracted by their fixes.
 #[cfg(test)]
 mod escape_security_tests {
-    /// F4: production expression at `dxgk.rs:4530` (CreateAllocation)
-    /// and `:4859` (OpenAllocation): `(raw + 0xfff) & !0xfff` on a
-    /// user-controlled `u64` size. Must not overflow/wrap.
+    use super::{
+        page_round_up_checked, validate_create_allocation_count, MAX_WDDM_CREATE_ALLOCATION_COUNT,
+    };
+
+    /// F4: the production `page_round_up_checked` used by both
+    /// CreateAllocation and OpenAllocation must reject (not wrap) a
+    /// user-controlled size whose page-round overflows `u64`.
     #[test]
-    #[ignore = "F4"]
     fn f4_kernel_alloc_round_must_not_overflow() {
         let raw: u64 = 0xFFFF_FFFF_FFFF_F001;
-        let rounded = (raw + 0xfff) & !0xfff;
-        assert!(
-            rounded >= raw,
-            "page-rounding must saturate or reject, not wrap"
+        assert_eq!(
+            page_round_up_checked(raw),
+            Err(nv_win_abi::NvStatus::INVALID_ARGUMENT)
         );
+        assert_eq!(page_round_up_checked(0x1001), Ok(0x2000));
     }
 
     /// F5: production acceptance predicate at `dxgk.rs:3991`
@@ -8994,14 +9110,18 @@ mod escape_security_tests {
         );
     }
 
-    /// F9: production loop bound at `dxgk.rs:4446-4451` accepts any
-    /// nonzero `num_allocations`. A documented cap must reject
-    /// counts above it.
+    /// F9: the production `validate_create_allocation_count` must cap
+    /// `num_allocations` at the model table capacity before the
+    /// kernel seat forms its allocation-info slice.
     #[test]
-    #[ignore = "F9"]
     fn f9_kernel_create_allocation_count_must_be_capped() {
-        let n: u32 = 0xFFFF_FFFF;
-        let accepted = n > 0;
-        assert!(accepted && n <= 1024, "allocation count must be capped");
+        assert_eq!(
+            validate_create_allocation_count(0xFFFF_FFFF),
+            Err(nv_win_abi::NvStatus::INSUFFICIENT_RESOURCES)
+        );
+        assert_eq!(
+            validate_create_allocation_count(MAX_WDDM_CREATE_ALLOCATION_COUNT),
+            Ok(MAX_WDDM_CREATE_ALLOCATION_COUNT as usize)
+        );
     }
 }

@@ -236,6 +236,26 @@ today (returns `Ok`). The kernel-side panic itself is pinned by the
 kernel-cfg ignored test `f4_kernel_…` in `dxgk.rs` (type-check only —
 see "Tests" note below).
 
+**Fix landed [A][V].** Size math moved into the pure core:
+`page_round_up_checked` (`src/nvidia/src/wddm_state.rs`) uses
+`checked_add(0xfff)`, returns `NvStatus::INVALID_ARGUMENT` on overflow,
+and rejects any rounded size above `MAX_WDDM_ALLOCATION_SIZE` (30 GiB).
+`WddmState::create_allocation` now uses checked align-up with the same
+cap, replacing the former saturating form. The kernel seat
+(`kernel-wddm/src/dxgk.rs`, `CreateAllocation` and `OpenAllocation`)
+calls the checked helper at every rounding site, so the `+ 0xfff`
+panic path is gone. WDK basis (public Microsoft Learn, cited in the
+code comment, not re-fetched in this lane): `DXGK_SEGMENTDESCRIPTOR`
+`Size`/`CommitLimit` bound what any reported segment can commit, and
+`DXGKDDI_CREATEALLOCATION` documents `STATUS_INVALID_PARAMETER` for
+arguments that prevent completion.
+Residuals: the 30 GiB cap also denies host-backed `ExistingSysMem`
+allocations above 30 GiB (conservative, not WDK-mandated); the cap is
+not a measured VRAM budget. Host tests (`escape_security.rs`, F4 cases
+un-ignored) pin the model half; the kernel panic site is type-checked
+only (`kernel-wddm` host check), not executed in a VM. No VM or
+hardware run `[ ]`.
+
 ## F5 (MED) — `QuerySegment4` writes through an unvalidated caller pointer
 
 **Where.** `kernel-wddm/src/dxgk.rs:3969-4009`: `desc_ptr` is read from
@@ -384,6 +404,26 @@ before returning the error.
 **Test.** `src/nvidia/tests/escape_security.rs::f9_…` (`#[ignore]`, F9)
 pins the model-layer half (table-full must error, see F12); the kernel
 loop cap/unwind is covered by kernel-cfg ignored test `f9_kernel_…`.
+
+**Fix landed [A][V].** `validate_create_allocation_count`
+(`src/nvidia/src/wddm_state.rs`) rejects `NumAllocations == 0` with
+`INVALID_ARGUMENT` and any count above `MAX_WDDM_CREATE_ALLOCATION_COUNT`
+(= this driver's 1024-entry table) with `INSUFFICIENT_RESOURCES`; the
+kernel seat validates before forming the info slice. The model now
+refuses a full table instead of returning a phantom handle (F12), and
+`SubmitValidator::unregister_alloc` (`umd_submit_valid.rs`) lets the seat
+undo each registration. `unwind_create_allocation` (`dxgk.rs`, PASSIVE_LEVEL [D])
+destroys the wrappers and state entries created earlier in the same call
+on every mid-loop failure exit. WDK basis (public Microsoft Learn, cited in
+code comments, not re-fetched in this lane): `DXGKARG_CREATEALLOCATION.NumAllocations`
+is the element count of `pAllocationInfo`, and Learn publishes no numeric
+maximum, so the bound is this driver's own table capacity, not a WDK limit.
+Residuals: whether dxgkrnl itself destroys allocations after a failed
+`CreateAllocation` is still not established by this handler, so the unwind
+is local-only and could double-free if that contract differs. The
+`tools/irql_baseline.json` shrink (create/open allocation IRQL docs) is `[A]`.
+Host tests cover the model half (count bound, table-full error); the
+kernel loop and unwind are type-checked only, with no VM or hardware run `[ ]`.
 
 ## F10 (LOW, verified) — `SetPowerComponentFState` absent; `SetPowerState` validated
 

@@ -202,7 +202,10 @@ class RealRepoTests(unittest.TestCase):
         # doc is seen by the audit's body-start window for the untouched
         # analog-copy neighbor), while preempt_command/hw_completion_poller
         # and the other TDR seats gained IRQL docs.
-        self.assertGreaterEqual(report["totals"]["gaps"], 76)
+        # Floor lowered 76 -> 74 after the ESC F4/F9 CreateAllocation fix:
+        # dxgk_ddi_create_allocation and dxgk_ddi_open_allocation gained
+        # IRQL docs (irql_baseline shrink by 2).
+        self.assertGreaterEqual(report["totals"]["gaps"], 74)
         self.assertGreaterEqual(report["totals"]["files_scanned"], 18)
 
 
