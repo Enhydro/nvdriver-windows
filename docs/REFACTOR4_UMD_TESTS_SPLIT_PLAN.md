@@ -5,12 +5,15 @@
 `aad2afe8` (orchestrator adds pointers at landing) and B recorded that tip as
 current. REFACTOR-3's shared source-pin registry is now accepted at
 `c799db14` / tree `f437903f` (`docs/SOURCE_PIN_REGISTRY.md`); this revision
-records the required registry wiring for `gate5_review.rs` and two host-side
-compatibility mismatches found against the accepted tooling (see §4.5).
-STEP 2 (mechanical code moves) remains **BLOCKED** until the in-flight FIX-2
-frame fix, ESC-A F4/F9, IMPL-2, hygiene lanes and the accepted registry are
-composed into the new landing base and A sends its SHA. No code moves have
-been made.
+records the required registry wiring for `gate5_review.rs` (B confirmed the
+wiring and 16 pin paths check out) and the two coverage-tooling defects B
+confirmed against the accepted tooling (see §4.2/§4.5). B ruled that R4 must
+not edit `tools/audit_test_coverage_matrix.py` or the baseline, and that the
+`fuzz_` chunk filename prefix does **not** replace the required REFACTOR-3
+host-only tool fix. STEP 2 (mechanical code moves) remains **BLOCKED** until
+R3's host-only fix is accepted and the in-flight FIX-2 frame fix, ESC-A
+F4/F9, IMPL-2, hygiene lanes and the accepted registry are composed into the
+new landing base and A sends its SHA. No code moves have been made.
 
 - **Base:** `28381753` (`composition: generator regen after FLIP-5 merge [V]`).
 - **Worktree / branch:** `/home/pepe/nvdriver-wt/refactor4-umd-tests` on
@@ -232,9 +235,9 @@ All shared imports/PRNG live in the first chunk and remain file-module items
 for the later chunks. 66 tests, 0 ignored, test target name `fuzz_models`
 unchanged.
 
-Chunk names carry the `fuzz_` prefix so `audit_test_coverage_matrix.py`'s
-`_is_fuzz_suite(path)` path-stem check still marks every chunk as fuzz/diff
-when `src/nvidia/tests/**` is scanned recursively (§4.2).
+Chunk names carry the `fuzz_` prefix as a defensive naming convention, but
+B confirmed this does **not** replace R3's required coverage-tool fix
+(§4.2/§4.5): correctness must not depend on the chunk filename stem.
 
 | New file | Source lines | Tests |
 |---|---:|---:|
@@ -263,8 +266,8 @@ when `src/nvidia/tests/**` is scanned recursively (§4.2).
 Root keeps lines 1–7 docs + includes `common.rs` and six chunks. `common.rs`
 holds lines 8–117 (imports, `XorShift`, `FakeMmio`). 32 tests, 0 ignored.
 
-Chunk names carry the `fuzz_` prefix for the same `_is_fuzz_suite` stem
-reason as §3.3.
+Chunk names carry the `fuzz_` prefix defensively; as in §3.3 this is not a
+substitute for R3's required coverage-tool fix.
 
 | New file | Source lines | Tests |
 |---|---:|---:|
@@ -534,7 +537,7 @@ module path (`cli::tests::*`, `page_model::tests::*`, `gui::tests::*`) and all
   `mod tests;` companion of `vram_vaspace_model.rs`. The base auditor folds
   `<name>/tests/**/*.rs` sibling test modules into the owning module row
   (`companion_extra`), so `unit_tests` stays 40 and `vectors` stays true.
-  **Registry mismatch found (host-only review):** the accepted registry
+  **Confirmed tooling defect #1 (B confirmed):** the accepted registry
   pre-registers row `src/nvidia/src/gpu/vram_vaspace_model/tests.rs`, and
   the updated `audit_test_coverage_matrix.py` skips any path for which
   `registry.is_portion(rel)` is true **before** it reaches the sibling
@@ -542,23 +545,24 @@ module path (`cli::tests::*`, `page_model::tests::*`, `gui::tests::*`) and all
   without resolving its registry portions. If R4 listed the four planned
   `vram_vaspace_model/tests/*.rs` chunks in that row's third column, the
   auditor would count 0 companion unit tests instead of 40 (and the
-  generated `docs/TEST_COVERAGE_MATRIX.md` row would change). This requires
-  a REFACTOR-3 registry/tool ruling (see §4.5); R4 does not edit the
-  coverage tool or baseline.
+  generated `docs/TEST_COVERAGE_MATRIX.md` row would change). REFACTOR-3
+  owns the required host-only coverage-tool fix; R4 does not edit the
+  coverage tool or baseline, and does not register those chunks until the
+  accepted fix lands.
 - `src/nvidia/tests/fuzz_models/` and
   `src/nvidia/tests/fuzz_coverage_closers/` chunks are still under the
   crate's `tests/` tree; the auditor's per-crate test corpus scans them
-  recursively. **Fuzz-stem mismatch found:** `_is_fuzz_suite(path)` tests the
-  file stem for `fuzz`/`_diff`, and the updated coverage tool does not
-  inherit the facade's fuzz flag for registered portions; chunks named
-  `core_models.rs` etc. would be classified non-fuzz, so modules mentioned
-  only in chunks would lose `fuzz_diff` presence and grow the gap set.
-  Plan adaptation: every test-bearing chunk in `fuzz_models/` and
-  `fuzz_coverage_closers/` carries the `fuzz_` prefix (tables in §3.3/§3.4),
-  so each recursive corpus entry remains fuzz=True and the baseline gap set
-  stays identical without a tool change. (If REFACTOR-3 prefers to inherit
-  the facade fuzz flag in the tool instead, the `fuzz_` names are still
-  valid; the tool change would be R3-owned, not R4-owned.)
+  recursively. **Confirmed tooling defect #2 (B confirmed):**
+  `_is_fuzz_suite(path)` tests the file stem for `fuzz`/`_diff`, and the
+  updated coverage tool does not inherit the facade's fuzz flag for
+  registered/logical portions; chunks named `core_models.rs` etc. would be
+  classified non-fuzz, so modules mentioned only in chunks would lose
+  `fuzz_diff` presence and grow the gap set. **B ruled the `fuzz_` chunk
+  filename prefix does not replace the tool fix.** R4 keeps the `fuzz_`
+  names as a harmless convention but STEP 2 waits for R3's accepted
+  host-only fix that makes registered portion corpus entries inherit the
+  logical facade suite's fuzz flag (or equivalent logical-source handling);
+  no R4 tool or baseline edits.
 - `tests/parity/test_audit_test_coverage_matrix.py` pins the fixture path
   `src/nvidia/tests/fuzz_models.rs`; that path remains a valid file (the
   thin root), so the parity test stays green. The real-repo parity tests
@@ -640,10 +644,12 @@ Rules for every split commit:
   `include_str!` and `source_pins::source` calls. `gate5_review` chunks use
   only `source_pins::source(...)`; fuzz/gate5 chunk files are in subdirs and
   top-level `tools/run_fuzz_suite.sh` script pins are unaffected.
-- The pre-registered `src/nvidia/src/gpu/vram_vaspace_model/tests.rs` row
-  and the fuzz-stem finding in §4.2 are **reported mismatches** for
-  REFACTOR-3/B to rule on before STEP 2; no R4 tool edit and no baseline
-  edit is proposed.
+- The two coverage-tooling defects B confirmed (the
+  `src/nvidia/src/gpu/vram_vaspace_model/tests.rs` companion-folding row
+  issue and the fuzz-flag inheritance issue in §4.2) are owned by
+  REFACTOR-3 as host-only fixes. B ruled R4 must not edit the coverage tool
+  or baseline and the `fuzz_` prefix does not replace the tool fix. STEP 2
+  waits for the accepted R3 host-only fix; no R4 tool or baseline edits.
 
 **`gate5_review.rs` wiring and pre-seeded pin paths (16/16 present):**
 The root declares `#[path = "support/source_pins.rs"] mod source_pins;` and
@@ -691,8 +697,9 @@ base SHA:
 1. Rebase/copy the plan onto the composed base (must include accepted
    registry `c799db14`/`f437903f`); re-run the inventory line check and update
    line ranges in execution notes if the composed base shifted them (no code
-   logic edits). Confirm R3's ruling on the two §4.2/§4.5 mismatches before
-   touching `vram_vaspace_model/tests.rs`.
+   logic edits). Confirm the accepted R3 host-only fixes for both confirmed
+   coverage-tooling defects (§4.2/§4.5) before touching
+   `vram_vaspace_model/tests.rs` or relying on chunk corpus fuzz flags.
 2. **UMD refexec production** — facade + 10 child modules; add production
    child paths to `umd/nvdriver-umd/src/refexec.rs` row in
    `tools/source_pin_registry.tsv`; run registry `--check --json`, `refexec`
@@ -713,7 +720,7 @@ base SHA:
    gate5_review` and `-- --ignored`).
 8. **vram_vaspace_model tests** — root + 4 chunks; 40 tests green; coverage
    audit and display coverage audit show same unit count / no new gaps;
-   registry row updated only per R3's ruling on the companion mismatch.
+   registry row updated per the accepted R3 host-only companion-folding fix.
 9. **CPL production facades** — split in owner groups:
    `json/`, `display_modes/`, `display/`, `backend/`, `profiles/`,
    `gpu_status/`, `win_ccd/`, `driver_packages/`, `telemetry_history/`,
@@ -790,7 +797,7 @@ hardware is involved.
 | **PS5.1 validate fix** | `wt/ps51-validate-fix` at `6e501f59` (clean) | `tools/build_sys.ps1`, `tools/validate_all.ps1` | None in source scope; validation gate tooling | Compose before final gate as required; use its PowerShell-safe commands when running the Windows gate. No file conflict. |
 | **REFACTOR-1 dxgk** | `wt/refactor1-dxgk` at `28381753` (clean, plan-only thread) | `kernel-wddm/src/dxgk.rs` + handler splits; fills `kernel-wddm/src/dxgk.rs` row portions in accepted registry using REFACTOR-3's API | No direct file overlap. `gate5_review` reads logical `kernel-wddm/src/dxgk.rs` through `source_pins::source`, so when REFACTOR-1 splits `dxgk.rs` its portions must be added to that pre-registered row (in logical order) and `source_pin_registry.py --check` must pass before refactor tests move; no separate pin scheme | Plan/execute REFACTOR-1 independently; add its `dxgk.rs` portions to the registry row in the move commit (do not make REFACTOR-4 search child files). Verify `gate5_review` needles unchanged after compose; REFACTOR-4 does not alter pins or assertions. |
 | **REFACTOR-2 kmd splits** | `wt/refactor2-kmd` at `28381753` (clean) | `hw_exec.rs`, `gsp_session.rs`, `gsp_session/ampere.rs`, `admin.rs`, `vblank_chain.rs`; each is pre-registered in `tools/source_pin_registry.tsv` (plus `gsp_session/ampere_s2_*` and `permit_io.rs` pins) | No direct file overlap. `gate5_review` reads logical sources for `ampere.rs`, `vblank_chain.rs`, `gsp_session.rs`, `ampere_s2_steps.rs`, `ampere_s2_teardown.rs`, `ampere_s2_dispatch.rs`, `permit_io.rs`; REFACTOR-2 must append its portion paths to each pre-registered row | Compose REFACTOR-2 after adding its portions to the registry rows and running `--check`; re-run `gate5_review` plus `test_s2_*` parity pins. No separate scheme; no facade-text pin workaround. |
-| **REFACTOR-3 core/ABI splits + registry** | `wt/refactor3-core` at `c799db14` / tree `f437903f` (registry accepted; current worktree only has uncommitted docs status edits); base still `28381753` | 9 production core/ABI files; owns `tools/source_pin_registry.tsv`, `tools/source_pin_registry.py`, `docs/SOURCE_PIN_REGISTRY.md`, `src/nvidia/tests/support/source_pins.rs`; audit tools wired to registry; R3 does not edit `gate5_review.rs` | No direct scoped file overlap; REFACTOR-4 owns `gate5_review.rs` wiring and the six pre-registered R4 rows. Indirect: shared generated docs, docs pointers, and two host-side registry/tool mismatches found against R4's plan (§4.2/§4.5) needing R3's ruling/fix before STEP 2 | **Registry dependency satisfied by `c799db14`/`f437903f`; must be composed in the new base.** R4 wires `gate5_review.rs` via `#[path = "support/source_pins.rs"] mod source_pins;` + `source_pins::source("...")` (no separate scheme), adds R4 portion paths per split commit, runs `--check`. R3 resolves the `vram_vaspace_model/tests.rs` companion-folding issue and either accepts R4 `fuzz_*` chunk naming or inherits facade fuzz flag; R3 must not edit R4 test monoliths. Final generated-doc regen happens once after both lanes. |
+| **REFACTOR-3 core/ABI splits + registry** | `wt/refactor3-core` at `c799db14` / tree `f437903f` (registry accepted; current worktree only has uncommitted docs status edits); base still `28381753` | 9 production core/ABI files; owns `tools/source_pin_registry.tsv`, `tools/source_pin_registry.py`, `docs/SOURCE_PIN_REGISTRY.md`, `src/nvidia/tests/support/source_pins.rs`; audit tools wired to registry; R3 does not edit `gate5_review.rs` | No direct scoped file overlap; REFACTOR-4 owns `gate5_review.rs` wiring (B confirmed it and the 16 pin paths check out) and the six pre-registered R4 rows. Indirect: shared generated docs, docs pointers, and two B-confirmed host-side coverage-tooling defects (§4.2/§4.5) whose host-only fixes are R3-owned and must be accepted before R4 STEP 2. | **Registry dependency satisfied by `c799db14`/`f437903f`; must be composed in the new base.** R4 wires `gate5_review.rs` via `#[path = "support/source_pins.rs"] mod source_pins;` + `source_pins::source("...")` (no separate scheme), adds R4 portion paths per split commit, runs `--check`. R3 fixes the `vram_vaspace_model/tests.rs` companion folding and fuzz-flag inheritance issues; B ruled the R4 `fuzz_` prefix does not replace the tool fix and R4 must not edit coverage tools/baselines. R3 must not edit R4 test monoliths. Final generated-doc regen happens once after both lanes. |
 | **Standards code hygiene** (concurrent helper) | thread "Standards: code hygiene", 16 files under `kernel-wddm/src` and `src/nvidia/src`, comments/private names only | Comment/doc/private-name cleanup, possibly inside display/core files | No scoped test/UMD/CPL file expected; if it touches `vram_vaspace_model/*` or CPL/UMD, its edits land first | Compose before REFACTOR-4 STEP 2 (per orchestrator A/B order); private renames must list in the hygiene report; no public renames, so facade re-exports stay valid. |
 
 General conflict rules:
@@ -803,8 +810,10 @@ General conflict rules:
    `gate5_review` and registers its own split portions via that API (no
    separate scheme), while REFACTOR-1/2 register their production portions
    in their own rows before moving pinned sources. All needles, assertions,
-   and test names stay unchanged. The two mismatches in §4.2/§4.5 require a
-   REFACTOR-3 ruling/fix before STEP 2 touches those rows.
+   and test names stay unchanged. B confirmed both coverage-tooling defects
+   in §4.2/§4.5 are R3-owned host-only fixes; STEP 2 waits for their
+   acceptance. R4 does not edit coverage tools/baselines, and the `fuzz_`
+   prefix is not a substitute for the tool fix.
 3. Generated docs and docs pointers are conflict-prone shared surfaces; this
    lane does not edit `AGENTS.md` (the orchestrator adds pointers at landing),
    and the generator-only regen commit is last, after every in-flight and
@@ -820,18 +829,19 @@ General conflict rules:
   `source_pins::source("...")`; all 16 seeded pin paths are present. R4
   registers its new portion paths and runs `tools/source_pin_registry.py
   --check --json` per split commit.
-- **OPEN (R3 registry/tool mismatch ruling):** (a) adding the four
-  `vram_vaspace_model/tests/*.rs` chunks as portions of the pre-registered
-  `vram_vaspace_model/tests.rs` row currently drops the matrix unit-test
-  count 40 → 0 due to `discover_modules` skipping registered portions before
-  sibling companion folding and companion reads not using registry paths;
-  (b) `_is_fuzz_suite` classifies non-`fuzz_` chunk stems non-fuzz. R4's plan
-  adapts (b) by naming test-bearing chunks `fuzz_*.rs`; (a) waits for R3 to
-  either fix companion registry folding or rule to keep that row empty. No
-  R4 tool/baseline edits.
+- **BLOCKED on R3 host-only fix (B confirmed both defects):**
+  (a) adding the four `vram_vaspace_model/tests/*.rs` chunks as portions of
+  the pre-registered `vram_vaspace_model/tests.rs` row currently drops the
+  matrix unit-test count 40 → 0 because `discover_modules` skips registered
+  portions before sibling companion folding and companion reads do not use
+  registry paths; (b) `_is_fuzz_suite` classifies non-facade chunk corpus
+  entries as non-fuzz because fuzz flag is not inherited. R4 must not edit
+  the coverage tool or baseline; B ruled the `fuzz_` chunk prefix does not
+  replace the tool fix. STEP 2 waits for the accepted R3 host-only fix.
 - **OPEN (B pre-compose):** STEP 2 base SHA from A after FIX-2, ESC-A,
-  IMPL-2, hygiene and registry compose; the 400-line CPL scope and `include!`
-  mechanism were accepted by B (CPL >=400 stays in scope).
+  IMPL-2, hygiene, registry and the accepted R3 coverage-tool fix compose;
+  the 400-line CPL scope and `include!` mechanism were accepted by B
+  (CPL >=400 stays in scope).
 - **Formatting caveat:** `cargo fmt --check` does not inspect `include!`
   chunks; direct `rustfmt --check` over the chunk list is mandatory at every
   commit that touches test chunks.
