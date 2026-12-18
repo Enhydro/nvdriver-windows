@@ -2,9 +2,12 @@
 
 **Status:** PLAN accepted by B (commit `60c2d6aa`); generic invariance checker
 + RED/GREEN fixtures accepted as prep (`8304e04b`); host-only registry
-alignment update. STEP 2 remains blocked until the vblank frame-fix, ESC-A,
-IMPL-2, hygiene, and the REFACTOR-3 source-pin registry are composed (base SHA
-from A pending). **No production code moved yet.** Evidence tags: `[A]` static
+alignment update; REFACTOR-3 source-pin registry at `c799db14` and R3 docs
+tip `01fdaf04` composed at `23c8cc22` (rejected `78f465ac` not composed;
+`gate5_review.rs` wiring owned by REFACTOR-4). STEP 2 remains blocked until
+the vblank frame-fix (`67d85ffe`), ESC-A, IMPL-2, hygiene, and remaining lane
+composition land (base SHA from A pending). **No production code moved yet.**
+Evidence tags: `[A]` static
 inventory/design only; no VM, GPU, or hardware claims. **Base:** `integ/kmd-stack` composition tip
 `28381753d95610c79b7c7a35ebb8548a69571873` (tree
 `542251cd49d9acd9e690ef9a1e525e5fa8a0cd59`). Worktree:
@@ -305,10 +308,10 @@ the facade. No portion imports the facade root; cross-portion functions keep
 `pub(crate)` where dxgk/notifier_bind/flip_program already call them through
 the facade re-export. The 15 production portion paths are the planned
 `vblank_chain.rs` registry row third column; `init.rs` must carry the composed
-`#[inline(never)] // PE stack gate` attribute and SAFETY comment with
-`init_in_place` verbatim.
+`#[inline(never)]` attribute and its immediately following `// SAFETY:`
+comment from `67d85ffe` verbatim with `init_in_place` (no duplicate attribute).
 
-### 3.6 Registry alignment (`tools/source_pin_registry.tsv`, c799db14) `[A]`
+### 3.6 Registry alignment (`tools/source_pin_registry.tsv`, c799db14 / composed 23c8cc22) `[A]`
 
 The accepted registry pre-registers all eight REFACTOR-2 rows with **empty
 third column** (no portion paths exist yet, and `--check` fails closed on
@@ -365,21 +368,22 @@ read-only to this lane. `[A]`
 | Lane / worktree state | In-flight files overlapping or neighboring our scope | Conflict risk / gate |
 |---|---|---|
 | FIX-2/PE DriverEntry frame fix — `wt/fix2-hvci-stack` (`/home/pepe/nvdriver-wt/fix2-hvci-stack`, HEAD base + uncommitted) | Dirty `kernel-wddm/src/dxgk.rs` hunk at 1926–1934 (`SubmitValidator::init_reference_caps_in_place`), `display_state.rs`, and `src/nvidia` files | **No textual hunk in our 5 files.** `dxgk.rs` is REFACTOR-1; our facades preserve all `crate::admin`/`crate::gsp_session`/`crate::hw_exec`/`crate::vblank_chain` paths dxgk imports. Gate: compose/confirm before STEP 2; do not touch dxgk |
-| FIX-2/PE DriverEntry frame fix — `wt/driverentry-stack-fix` (`/home/pepe/nvdriver-wt/driverentry-stack-fix`, HEAD base + uncommitted) | Dirty `kernel-wddm/src/vblank_chain.rs` hunk at 277–281 adding `#[inline(never)] // PE stack gate` immediately before `pub unsafe fn init_in_place`; plus `display_state.rs`, `dxgk/kmdod/vidpn.rs`, `src/nvidia` files | **DIRECT conflict in `vblank_chain.rs` `init_in_place`** (planned `vblank_chain/init.rs` move). Compose this hunk first into the base/our branch, then move attribute + SAFETY comment verbatim with `init_in_place`; verify stack-frame gate still reports `init_in_place` outlined |
+| FIX-2/PE DriverEntry frame fix — `wt/driverentry-stack-fix` (`/home/pepe/nvdriver-wt/driverentry-stack-fix`, composed tip `67d85ffe`) | Accepted `kernel-wddm/src/vblank_chain.rs` state around `init_in_place` (277): single `#[inline(never)]` immediately followed by `// SAFETY: caller guarantees ...` then `pub unsafe fn init_in_place` (the duplicate `// PE stack gate` attribute from `d5f7202f` was removed by `67d85ffe`); plus `display_state.rs`, `dxgk/kmdod/vidpn.rs`, `src/nvidia` files | **DIRECT boundary in `vblank_chain.rs` `init_in_place`** (planned `vblank_chain/init.rs` move). Compose `67d85ffe` first into the base/our branch, then move `init_in_place` with the single `#[inline(never)]` + adjacent `// SAFETY:` comment verbatim; verify stack-frame gate still reports `init_in_place` outlined |
 | ESC-A F4/F9 — `fix/esc-f4-f9-composition` (`/home/pepe/nvdriver-wt/esc-f4f9-composition`, HEAD `166daa3c`) | Committed `kernel-wddm/src/dxgk.rs` only among kernel files (plus `src/nvidia`, docs, tools) | **No target-file overlap.** Semantic boundary: `admin.rs` and `dxgk.rs` imports (including `GspLockGuard` usage in `nvos54_forward`) unchanged; compose/confirm before STEP 2 |
 | IMPL-2 HWQ — `wt/impl2-hwq-2838` (`/home/pepe/nvdriver-wt/impl2-hwq-2838`, HEAD `ac8e238d`) | Committed `kernel-wddm/src/dxgk.rs` only among kernel files (plus core `hw_queue_model`, docs, tools) | **No target-file overlap.** `dxgk.rs` call sites/imports preserved by facades; compose/confirm before STEP 2 |
 | PS5.1 validation — `wt/ps51-validate-fix` (`/home/pepe/nvdriver-wt/ps51-validate-fix`, `6e501f59`) | `tools/build_sys.ps1`, `tools/validate_all.ps1` only | **No source overlap.** Do not edit; use composed validation scripts for gates |
 | REFACTOR-1 `dxgk.rs` — `wt/refactor1-dxgk` (`/home/pepe/nvdriver-wt/refactor1-dxgk`, plan commit `a66bd704`) | `docs/DXGK_SPLIT_PLAN.md` plan only; owns `dxgk.rs` and `dxgk/**` | **No target-file overlap** by exclusion. Shared boundary: dxgk keeps calling our facade paths; coordinate the single final generated-doc regen and line-reference audits after both lanes land; no simultaneous `lib.rs` edits needed (module names unchanged) |
-| REFACTOR-3 source-pin registry — `wt/refactor3-core` (`/home/pepe/nvdriver-wt/refactor3-core`, `c799db14` / `78f465ac`) | `tools/source_pin_registry.{py,tsv}`, `docs/SOURCE_PIN_REGISTRY.md`, `src/nvidia/tests/support/source_pins.rs`, test pin migrations (except `gate5_review.rs`, R4-owned) | **No target-file overlap.** Gate: registry must be composed before STEP 2; each split commit updates only its own row third column and runs `python3 tools/source_pin_registry.py --check --json`; never edit pin needles/test names |
+| REFACTOR-3 source-pin registry — `wt/refactor3-core` (registry `c799db14`; accepted docs tip `01fdaf04`, composed at `23c8cc22`; rejected `78f465ac` excluded) | `tools/source_pin_registry.{py,tsv}`, `docs/SOURCE_PIN_REGISTRY.md`, `docs/REFACTOR3_CORE_SPLIT_PLAN.md`, `src/nvidia/tests/support/source_pins.rs`, test pin migrations (except `gate5_review.rs`, R4-owned) | **No target-file overlap.** Composed; each split commit updates only its own row third column and runs `python3 tools/source_pin_registry.py --check --json`; never edit pin needles/test names; `gate5_review.rs` wiring stays R4-owned |
 
 If any lane's dirty diff grows into our five files before STEP 2, pause and
 re-plan the affected portion; never resolve a conflict by blind ours/theirs.
 
 ## 6. STEP 2 execution order and gates (after B accepts + lanes composed) `[A]`
 
-1. **Compose/rebase** accepted lane changes (especially the vblank frame-fix
-   attribute hunk and the REFACTOR-3 source-pin registry) into the worktree;
-   record new base SHA and recheck conflict map.
+1. **Compose/rebase** accepted lane changes (especially vblank frame-fix
+   `67d85ffe` and the composed REFACTOR-3 source-pin registry `23c8cc22` /
+   docs `01fdaf04`) into the worktree; record new base SHA and recheck conflict
+   map.
 2. **Facade skeletons + pure moves, one owner per commit** in this order:
    `admin` -> `vblank_chain` -> `hw_exec` -> `gsp_session` -> `gsp_session/ampere`
    (smallest dependency-first, preserving original files as facades; move
