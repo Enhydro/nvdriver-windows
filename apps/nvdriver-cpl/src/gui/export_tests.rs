@@ -93,4 +93,12 @@ fn gui_export_has_no_fixed_cwd_path_or_raw_klog_append() {
     assert!(!jobs.contains("crate::diagnostics::collect"));
     assert!(jobs.contains("choose_diagnostic_export_path"));
     assert!(jobs.contains("run_diagnostic_export_job"));
+    let profile = include_str!("actions/profile.rs");
+    let display = include_str!("actions/display.rs");
+    let files = include_str!("actions/files.rs");
+    let render = include_str!("actions/render.rs");
+    assert!(!profile.contains("nvdriver-cpl-diagnostics.json"));
+    assert!(!display.contains("nvdriver-cpl-diagnostics.json"));
+    assert!(!files.contains("nvdriver-cpl-diagnostics.json"));
+    assert!(!render.contains("nvdriver-cpl-diagnostics.json"));
 }
