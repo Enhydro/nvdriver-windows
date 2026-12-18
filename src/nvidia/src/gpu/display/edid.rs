@@ -420,6 +420,7 @@ fn parse_descriptor(buf: &[u8], off: usize) -> Result<Descriptor, EdidError> {
 }
 
 /// Parse a 128-byte base block. Validates magic + checksum.
+#[inline(never)] // PE stack gate: keep base-block decode frame separate
 pub fn parse_base_block(buf: &[u8]) -> Result<BaseBlock, EdidError> {
     if buf.len() < EDID_BLOCK_LEN {
         return Err(EdidError::ShortBuffer { offset: buf.len() });
@@ -760,6 +761,7 @@ pub fn parse_extension(buf: &[u8], block_index: usize) -> Result<Extension, Edid
 /// Whole-EDID validator: base + `ext_bytes` (multiple of 128).
 /// Returns `(base, ext_count_validated)`. Checks every block checksum and
 /// that the base extension count matches the supplied blocks.
+#[inline(never)] // PE stack gate: keep EDID validation frame separate from callers
 pub fn validate_edid(buf: &[u8]) -> Result<(BaseBlock, usize), EdidError> {
     let base = parse_base_block(buf)?;
     let want = base.extension_count as usize;

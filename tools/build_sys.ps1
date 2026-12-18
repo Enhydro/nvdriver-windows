@@ -18,8 +18,11 @@ $env:RUSTFLAGS = "-C target-feature=-avx,-avx2,-fma -C link-arg=/DEBUG:NONE"
 Push-Location $KmdDir
 try {
     # NV_FULL_WDDM=1 builds the full WDDM miniport (no `display-only` KMDOD feature).
-    $extra = @()
-    if ($env:NV_FULL_WDDM -eq "1") { $extra = @("--no-default-features") }
+    # Fail closed: the display-only default build is not a gate output.
+    if ($env:NV_FULL_WDDM -ne "1") {
+        throw "NV_FULL_WDDM=1 is required (full WDDM build); refusing the default display-only build"
+    }
+    $extra = @("--no-default-features")
     cargo build --release --manifest-path (Join-Path $KmdDir "Cargo.toml") @extra
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build for kernel-wddm failed with exit code $LASTEXITCODE"

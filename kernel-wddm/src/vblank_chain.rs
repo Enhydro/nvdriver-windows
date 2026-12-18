@@ -277,7 +277,6 @@ impl VblankChainState {
     #[inline(never)]
     // SAFETY: caller guarantees `dst` valid/aligned/uninitialized (or expired
     // plain data with no Drop obligations) per the Safety contract above.
-    #[inline(never)] // PE stack gate: keep this frame separate from add_device
     pub unsafe fn init_in_place(dst: *mut Self, head: u8, num_buffers: usize, timing: FlipTiming) {
         let mut freq: i64 = 0;
         // SAFETY: KeQueryPerformanceCounter writes the frequency through the
