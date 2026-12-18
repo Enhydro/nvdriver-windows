@@ -42,7 +42,7 @@ src/nvidia/src/gpu/display/scaler_model.rs	src/nvidia/src/gpu/display/scaler_mod
 src/nvidia/src/gpu/display/scanout_presenter.rs	src/nvidia/src/gpu/display/scanout_presenter.rs
 src/nvidia/src/gpu/display/scanout_register_model/mod.rs	src/nvidia/src/gpu/display/scanout_register_model/mod.rs
 src/nvidia/src/gpu/display/vrr_range_model.rs	src/nvidia/src/gpu/display/vrr_range_model.rs
-src/nvidia/src/gpu/first_workload_model.rs	src/nvidia/src/gpu/first_workload_model.rs
+src/nvidia/src/gpu/first_workload_model.rs	src/nvidia/src/gpu/first_workload_model.rs	src/nvidia/src/gpu/first_workload_model/constants.rs,src/nvidia/src/gpu/first_workload_model/types.rs,src/nvidia/src/gpu/first_workload_model/run_state.rs,src/nvidia/src/gpu/first_workload_model/run_entry.rs,src/nvidia/src/gpu/first_workload_model/run_pipeline.rs,src/nvidia/src/gpu/first_workload_model/tdr.rs
 src/nvidia/src/gpu/pcie_aspm_aer.rs	src/nvidia/src/gpu/pcie_aspm_aer.rs
 src/nvidia/src/gpu/pcie_aspm_aer/aer.rs	src/nvidia/src/gpu/pcie_aspm_aer/aer.rs
 src/nvidia/src/gpu/pcie_aspm_aer/aspm.rs	src/nvidia/src/gpu/pcie_aspm_aer/aspm.rs
