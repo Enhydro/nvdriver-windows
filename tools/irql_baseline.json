@@ -27,18 +27,6 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_create_hw_queue",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_destroy_hw_queue",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_enum_vid_pn_cofunc_modality",
       "kind": "missing_irql_doc"
     },
@@ -100,24 +88,6 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_set_vid_pn_source_visibility",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_submit_command",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_submit_command_to_hw_queue",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_submit_command_virtual",
       "kind": "missing_irql_doc"
     },
     {
@@ -394,6 +364,36 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk/paging.rs",
       "handler": "dxgk_ddi_unmap_cpu_host_aperture",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/scheduling.rs",
+      "handler": "dxgk_ddi_create_hw_queue",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/scheduling.rs",
+      "handler": "dxgk_ddi_destroy_hw_queue",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/scheduling.rs",
+      "handler": "dxgk_ddi_submit_command",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/scheduling.rs",
+      "handler": "dxgk_ddi_submit_command_to_hw_queue",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/scheduling.rs",
+      "handler": "dxgk_ddi_submit_command_virtual",
       "kind": "missing_irql_doc"
     },
     {
