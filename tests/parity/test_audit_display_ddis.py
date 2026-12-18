@@ -24,6 +24,7 @@ from audit_display_ddis import (  # noqa: E402
     extract_slots,
     find_callback_call_sites,
 )
+from source_pin_registry import read_logical_source  # noqa: E402
 
 TOOL = ROOT / "tools" / "audit_display_ddis.py"
 
@@ -124,7 +125,7 @@ class RealRepoScanTests(unittest.TestCase):
         # kernel handlers themselves are compile-checked only):
         # descriptor end-of-data status, visibility ID_ALL both
         # directions, and DDC verdict-aware logging.
-        dxgk = (ROOT / "kernel-wddm" / "src" / "dxgk.rs").read_text(encoding="utf-8")
+        dxgk = read_logical_source(ROOT, "kernel-wddm/src/dxgk.rs")
         abi = (ROOT / "src" / "common" / "abi" / "src" / "lib.rs").read_text(encoding="utf-8")
         child = (
             ROOT / "src/nvidia/src/gpu/display/child_model.rs"

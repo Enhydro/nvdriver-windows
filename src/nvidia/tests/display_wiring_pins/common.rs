@@ -88,7 +88,11 @@ pub(crate) fn normalized_code(src: &str) -> String {
 pub(crate) fn handler_body<'a>(src: &'a str, signature: &str) -> &'a str {
     let start = src.find(signature).expect("handler signature missing");
     let rest = &src[start..];
-    let end = rest.find("\nunsafe extern").unwrap_or(rest.len());
+    let end = ["\nunsafe extern", "\npub(in crate::dxgk) unsafe extern"]
+        .iter()
+        .filter_map(|needle| rest.find(needle))
+        .min()
+        .unwrap_or(rest.len());
     &rest[..end]
 }
 

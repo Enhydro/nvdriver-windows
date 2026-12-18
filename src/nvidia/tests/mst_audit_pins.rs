@@ -165,7 +165,11 @@ fn wi10_kernel_has_zero_mst_sideband_transactions_and_log_only_rad() {
         .find("fn dxgk_ddi_query_child_relations(")
         .expect("relations handler");
     let rest = &dxgk[start..];
-    let end = rest.find("\nunsafe extern").unwrap_or(rest.len());
+    let end = ["\nunsafe extern", "\npub(in crate::dxgk) unsafe extern"]
+        .iter()
+        .filter_map(|needle| rest.find(needle))
+        .min()
+        .unwrap_or(rest.len());
     let body = &rest[..end];
     assert!(body.contains("Rad::direct()"));
     assert!(body.contains("encode_rad("));
