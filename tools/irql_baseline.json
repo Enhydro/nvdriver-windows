@@ -15,12 +15,6 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_add_device",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_calibrate_gpu_clock",
       "kind": "missing_irql_doc"
     },
@@ -351,12 +345,6 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_unload",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_unmap_cpu_host_aperture",
       "kind": "missing_irql_doc"
     },
@@ -370,6 +358,18 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
       "handler": "sync_notify_dma_completed",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/init.rs",
+      "handler": "dxgk_ddi_add_device",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/init.rs",
+      "handler": "dxgk_ddi_unload",
       "kind": "missing_irql_doc"
     },
     {

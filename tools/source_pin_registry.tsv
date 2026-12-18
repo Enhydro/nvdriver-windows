@@ -6,7 +6,7 @@
 docs/MST_TOPOLOGY_MODEL.md	docs/MST_TOPOLOGY_MODEL.md
 kernel-wddm/src/admin.rs	kernel-wddm/src/admin.rs
 kernel-wddm/src/display_state.rs	kernel-wddm/src/display_state.rs
-kernel-wddm/src/dxgk.rs	kernel-wddm/src/dxgk.rs	kernel-wddm/src/dxgk/abi.rs,kernel-wddm/src/dxgk/context.rs
+kernel-wddm/src/dxgk.rs	kernel-wddm/src/dxgk.rs	kernel-wddm/src/dxgk/abi.rs,kernel-wddm/src/dxgk/context.rs,kernel-wddm/src/dxgk/init.rs
 kernel-wddm/src/dxgk/display_hooks.rs	kernel-wddm/src/dxgk/display_hooks.rs
 kernel-wddm/src/dxgk/kmdod.rs	kernel-wddm/src/dxgk/kmdod.rs
 kernel-wddm/src/dxgk/kmdod/present_gate.rs	kernel-wddm/src/dxgk/kmdod/present_gate.rs
