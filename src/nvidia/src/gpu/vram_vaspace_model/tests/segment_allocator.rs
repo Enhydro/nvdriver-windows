@@ -1,0 +1,415 @@
+fn assert_tiles_cover(segment: &SegmentAllocator) {
+    // [V] Tiles are sorted, contiguous, and cover the whole segment.
+    let mut snapshot = [RegionInfo {
+        base: 0,
+        size: 0,
+        allocated: false,
+        reserved: false,
+        id: None,
+        pinned: false,
+        evictable: false,
+    }; MAX_SEGMENT_REGIONS];
+    let count = segment.snapshot_regions(&mut snapshot);
+    assert_eq!(count, segment.region_count());
+    let mut cursor = segment.base();
+    for tile in snapshot.iter().take(count) {
+        assert_eq!(tile.base, cursor);
+        assert!(tile.size > 0);
+        cursor += tile.size;
+    }
+    assert_eq!(cursor, segment.base() + segment.size());
+}
+
+#[test]
+fn rebar_visible_segment_spans_full_vram() {
+    // [V] bar1_size == vram_size (ReBAR): visible spans all of VRAM and
+    // allocations past 256 MiB succeed (no artificial BAR cap).
+    let vram = 32u64 << 30;
+    let mut memory = PhysicalMemory::new(1u64 << 32, vram, vram, 1u64 << 40, 1u64 << 30).unwrap();
+    assert_eq!(memory.segment_size(PhysicalSegmentKind::VramVisible), vram);
+    assert_eq!(memory.segment_size(PhysicalSegmentKind::VramInvisible), 0);
+    let low = memory
+        .alloc(
+            PhysicalSegmentKind::VramVisible,
+            (256u64) << 20,
+            AllocAlign::Page4k,
+            false,
+            true,
+        )
+        .unwrap();
+    assert_eq!(low.base, 1u64 << 32);
+    let high = memory
+        .alloc(
+            PhysicalSegmentKind::VramVisible,
+            (512u64) << 20,
+            AllocAlign::Big64k,
+            false,
+            true,
+        )
+        .unwrap();
+    assert!(high.base >= (1u64 << 32) + (256u64 << 20));
+    assert_tiles_cover(memory.segment(PhysicalSegmentKind::VramVisible).unwrap());
+}
+
+#[test]
+fn small_bar_splits_visible_and_invisible() {
+    // [V] 256 MiB BAR: visible window is exactly the BAR, the rest is
+    // invisible, and an oversized visible allocation fails closed.
+    let vram = 8u64 << 30;
+    let mut memory = PhysicalMemory::new(
+        0x1_0000_0000,
+        vram,
+        256u64 << 20,
+        0x2_0000_0000,
+        64u64 << 20,
+    )
+    .unwrap();
+    assert_eq!(
+        memory.segment_size(PhysicalSegmentKind::VramVisible),
+        256u64 << 20
+    );
+    assert_eq!(
+        memory.segment_size(PhysicalSegmentKind::VramInvisible),
+        vram - (256u64 << 20)
+    );
+    assert_eq!(
+        memory.alloc(
+            PhysicalSegmentKind::VramVisible,
+            (512u64) << 20,
+            AllocAlign::Page4k,
+            false,
+            true,
+        ),
+        Err(AllocError::NoSpace)
+    );
+    let invisible = memory
+        .alloc(
+            PhysicalSegmentKind::VramInvisible,
+            1u64 << 30,
+            AllocAlign::Huge2m,
+            true,
+            false,
+        )
+        .unwrap();
+    assert_eq!(invisible.base % (2u64 << 20), 0);
+    assert_tiles_cover(memory.segment(PhysicalSegmentKind::VramInvisible).unwrap());
+    assert_tiles_cover(memory.segment(PhysicalSegmentKind::SysmemGart).unwrap());
+}
+
+#[test]
+fn alignment_splitting_and_coalescing() {
+    // [V] Alignment padding splits tiles; frees coalesce both neighbors.
+    let mut segment =
+        SegmentAllocator::new(PhysicalSegmentKind::VramVisible, 0x10_0000, 1u64 << 20).unwrap();
+    let first = segment
+        .alloc(0x1000, AllocAlign::Page4k, false, true)
+        .unwrap();
+    let second = segment
+        .alloc(0x1000, AllocAlign::Page4k, false, true)
+        .unwrap();
+    let third = segment
+        .alloc(0x1000, AllocAlign::Page4k, false, true)
+        .unwrap();
+    assert_tiles_cover(&segment);
+    segment.free(second).unwrap();
+    assert_eq!(segment.region_count(), 4);
+    segment.free(first).unwrap();
+    assert_eq!(
+        segment.region_count(),
+        3,
+        "first hole coalesces with second"
+    );
+    let mut snapshot = [RegionInfo {
+        base: 0,
+        size: 0,
+        allocated: false,
+        reserved: false,
+        id: None,
+        pinned: false,
+        evictable: false,
+    }; MAX_SEGMENT_REGIONS];
+    segment.snapshot_regions(&mut snapshot);
+    assert_eq!(snapshot[0].size, 0x2000);
+    assert!(!snapshot[0].allocated);
+    segment.free(third).unwrap();
+    assert_eq!(segment.region_count(), 1, "all frees coalesce to one tile");
+    assert_eq!(segment.free_bytes(), segment.size());
+    assert_eq!(segment.fragmentation_permille(), 0);
+    assert_tiles_cover(&segment);
+
+    // A 64 KiB-aligned request in a 4 KiB-offset hole lands aligned.
+    let a = segment
+        .alloc(0x1000, AllocAlign::Page4k, false, true)
+        .unwrap();
+    let b = segment
+        .alloc(0x1000, AllocAlign::Big64k, false, true)
+        .unwrap();
+    assert_eq!(b.base % 65536, 0);
+    assert!(b.base > a.base);
+    segment.free(a).unwrap();
+    segment.free(b).unwrap();
+    assert_eq!(segment.region_count(), 1);
+}
+
+#[test]
+fn double_free_unknown_and_pinned_eviction() {
+    // [V] Double-free, unknown IDs, pinned eviction refusal, flags.
+    let mut segment =
+        SegmentAllocator::new(PhysicalSegmentKind::SysmemGart, 0x20_0000, 1u64 << 20).unwrap();
+    let pinned = segment
+        .alloc(0x4000, AllocAlign::Page4k, true, false)
+        .unwrap();
+    assert_eq!(segment.try_evict(pinned), Err(AllocError::Pinned));
+    assert_eq!(segment.free_bytes(), segment.size() - 0x4000);
+    segment.free(pinned).unwrap();
+    assert_eq!(segment.free(pinned), Err(AllocError::DoubleFree));
+    assert_eq!(
+        segment.free(AllocationHandle {
+            id: 9999,
+            kind: PhysicalSegmentKind::SysmemGart,
+            base: 0,
+            size: 0,
+            pinned: false,
+            evictable: false,
+        }),
+        Err(AllocError::UnknownAllocation)
+    );
+    assert_eq!(
+        segment.alloc(0x1000, AllocAlign::Page4k, true, true),
+        Err(AllocError::InvalidFlags)
+    );
+    assert_eq!(
+        segment.alloc(0, AllocAlign::Page4k, false, true),
+        Err(AllocError::InvalidSize)
+    );
+    assert_eq!(
+        segment.alloc(0x1000, AllocAlign::Huge2m, false, true),
+        Err(AllocError::InvalidAlignment),
+        "2 MiB alignment exceeds a 1 MiB segment"
+    );
+    let evictable = segment
+        .alloc(0x1000, AllocAlign::Page4k, false, true)
+        .unwrap();
+    assert_eq!(segment.try_evict(evictable), Ok(()));
+    assert_tiles_cover(&segment);
+}
+
+#[test]
+fn table_full_before_space_exhaustion() {
+    // [V] Tile-table capacity fails closed with TableFull while free
+    // bytes remain (splitting needs one extra tile per allocation).
+    let mut segment =
+        SegmentAllocator::new(PhysicalSegmentKind::VramInvisible, 0, 4096 * 128).unwrap();
+    let mut handles = [None; 40];
+    let mut last_err = None;
+    for slot in handles.iter_mut() {
+        match segment.alloc(4096, AllocAlign::Page4k, false, true) {
+            Ok(handle) => *slot = Some(handle),
+            Err(err) => {
+                last_err = Some(err);
+                break;
+            }
+        }
+    }
+    assert_eq!(last_err, Some(AllocError::TableFull));
+    assert!(segment.free_bytes() > 0);
+    assert_tiles_cover(&segment);
+}
+
+#[test]
+fn fragmentation_accounting() {
+    // [V] Fragmentation permille reflects free-minus-largest over free.
+    let mut segment = SegmentAllocator::new(PhysicalSegmentKind::VramVisible, 0, 0x10_000).unwrap();
+    let a = segment
+        .alloc(0x1000, AllocAlign::Page4k, false, true)
+        .unwrap();
+    let b = segment
+        .alloc(0x1000, AllocAlign::Page4k, false, true)
+        .unwrap();
+    let _c = segment
+        .alloc(0x1000, AllocAlign::Page4k, false, true)
+        .unwrap();
+    segment.free(b).unwrap();
+    // Free: [a hole 4 KiB][tail from 12 KiB = 52 KiB] -> largest 52 KiB of 56 KiB.
+    assert_eq!(segment.free_bytes(), 0xE000);
+    assert_eq!(segment.largest_free_bytes(), 0xC000 + 0x1000);
+    let expected = ((0xE000u64 - 0xD000) * 1000) / 0xE000;
+    assert_eq!(u64::from(segment.fragmentation_permille()), expected);
+    segment.free(a).unwrap();
+    assert_tiles_cover(&segment);
+}
+
+#[test]
+fn va_guard_alignment_overlap_and_free() {
+    // [V] Guard range, big-page alignment, overlap rejection, bounds.
+    let va_size = GA10X_VA_LIMIT;
+    let mut va = VaAllocator::new(va_size, DEFAULT_VA_GUARD_END, VaPageMode::Big64k).unwrap();
+    assert_eq!(
+        va.alloc_at(
+            DEFAULT_VA_GUARD_END - 0x1_0000,
+            0x1_0000,
+            AllocAlign::Page4k
+        ),
+        Err(AllocError::GuardViolation)
+    );
+    let first = va.alloc(0x1000, AllocAlign::Page4k).unwrap();
+    assert!(first.va >= DEFAULT_VA_GUARD_END);
+    assert_eq!(
+        first.va % 65536,
+        0,
+        "big-page mode aligns allocations to 64 KiB"
+    );
+    assert_eq!(
+        first.size, 65536,
+        "size rounds up to the big-page granularity"
+    );
+    assert_eq!(first.page_size, PageSize::K64);
+    assert_eq!(
+        va.alloc_at(first.va, 0x1000, AllocAlign::Page4k),
+        Err(AllocError::Overlap)
+    );
+    assert_eq!(
+        va.alloc_at(0, 0x1000, AllocAlign::Page4k),
+        Err(AllocError::GuardViolation)
+    );
+    let second = va
+        .alloc_at(first.va + 0x10_0000, 0x2_0000, AllocAlign::Big64k)
+        .unwrap();
+    assert_eq!(va.lookup(second.id).map(|alloc| alloc.va), Some(second.va));
+    assert_eq!(
+        va.alloc_at(va_size - 0x1_0000, 0x2_0000, AllocAlign::Page4k),
+        Err(AllocError::OutOfRange)
+    );
+    assert_eq!(
+        va.alloc_at(first.va + 0x30_0000, 0x1000, AllocAlign::Huge2m),
+        Err(AllocError::InvalidAlignment),
+        "address not 2 MiB aligned for a huge request in big-page mode"
+    );
+    va.free(second.id).unwrap();
+    assert_eq!(va.free(second.id), Err(AllocError::DoubleFree));
+    assert_eq!(va.free(9999), Err(AllocError::UnknownAllocation));
+    assert_eq!(va.active_count(), 1);
+}
+
+#[test]
+fn va_small_mode_and_first_fit_reuse() {
+    // [V] 4 KiB mode: first-fit reuses a freed hole at its exact start.
+    let mut va = VaAllocator::new(1u64 << 40, 0x10_0000, VaPageMode::Small4k).unwrap();
+    let a = va.alloc(0x4000, AllocAlign::Page4k).unwrap();
+    let b = va.alloc(0x4000, AllocAlign::Page4k).unwrap();
+    assert_eq!(b.va, a.va + 0x4000);
+    va.free(a.id).unwrap();
+    let c = va.alloc(0x2000, AllocAlign::Page4k).unwrap();
+    assert_eq!(c.va, a.va);
+    assert_eq!(c.page_size, PageSize::K4);
+}
+
+#[test]
+fn vidmm_config_and_gmmu_map_seam() {
+    // [V] Segment configs map to vidmm kinds; plan_map_into_gmmu drives
+    // the existing gmmu builder and reports overlap on remap.
+    let mut memory = PhysicalMemory::new(
+        0x1_0000_0000,
+        1u64 << 30,
+        256u64 << 20,
+        0x2_0000_0000,
+        64u64 << 20,
+    )
+    .unwrap();
+    let visible_cfg = memory
+        .vidmm_config(PhysicalSegmentKind::VramVisible, 4096)
+        .unwrap();
+    assert_eq!(visible_cfg.kind, VidMmKind::CpuVisibleAperture);
+    assert_eq!(visible_cfg.size_bytes, 256u64 << 20);
+    let invisible_cfg = memory
+        .vidmm_config(PhysicalSegmentKind::VramInvisible, 4096)
+        .unwrap();
+    assert_eq!(invisible_cfg.kind, VidMmKind::Vram);
+    assert_eq!(
+        memory
+            .vidmm_config(PhysicalSegmentKind::SysmemGart, 4096)
+            .unwrap()
+            .kind,
+        VidMmKind::SystemMemory
+    );
+
+    extern crate alloc;
+    use alloc::vec;
+    let mut va = VaAllocator::new(GA10X_VA_LIMIT, 0x10_0000, VaPageMode::Small4k).unwrap();
+    let allocation = va.alloc(0x2000, AllocAlign::Page4k).unwrap();
+    let phys = memory
+        .alloc(
+            PhysicalSegmentKind::VramVisible,
+            0x2000,
+            AllocAlign::Page4k,
+            true,
+            false,
+        )
+        .unwrap();
+    let mut arena = vec![0u64; 512 * 16];
+    let mut builder =
+        PageTableBuilder::new(&mut arena, 0x10_0000, PdeAperture::SystemCoherent).unwrap();
+    let mut writes = [EntryWrite {
+        offset: 0,
+        value: 0,
+    }; 64];
+    let written = va
+        .plan_map_into_gmmu(&mut builder, &allocation, phys.base, &mut writes)
+        .unwrap();
+    assert!(written > 0);
+    assert_eq!(
+        va.plan_map_into_gmmu(&mut builder, &allocation, phys.base, &mut writes),
+        Err(AllocError::Gmmu(GmmuError::Overlap))
+    );
+}
+
+#[test]
+fn visible_invisible_split_geometry() {
+    // [V] ReBAR: bar1 == vram -> all visible. Small BAR: remainder invisible.
+    assert_eq!(
+        visible_invisible_sizes(32u64 << 30, 32u64 << 30),
+        (32u64 << 30, 0)
+    );
+    assert_eq!(
+        visible_invisible_sizes(8u64 << 30, 256u64 << 20),
+        (256u64 << 20, (8u64 << 30) - (256u64 << 20))
+    );
+    assert_eq!(visible_invisible_sizes(1024, 4096), (1024, 0));
+    assert_eq!(visible_invisible_sizes(1024, 0), (0, 1024));
+}
+
+#[test]
+fn alignment_for_size_classes() {
+    // [V] Largest dividing alignment class wins; zero/odd sizes -> 4 KiB.
+    assert_eq!(alignment_for_size(0), AllocAlign::Page4k);
+    assert_eq!(alignment_for_size(0x1000), AllocAlign::Page4k);
+    assert_eq!(alignment_for_size(0x1_0001), AllocAlign::Page4k);
+    assert_eq!(alignment_for_size(0x2_0000), AllocAlign::Big64k);
+    assert_eq!(alignment_for_size(0x20_0000), AllocAlign::Huge2m);
+    assert_eq!(alignment_for_size(0x40_0000), AllocAlign::Huge2m);
+}
+
+#[test]
+fn deterministic_allocation_sequence() {
+    // [V] Identical operation sequences produce identical handles.
+    fn run() -> (AllocationHandle, AllocationHandle) {
+        let mut segment =
+            SegmentAllocator::new(PhysicalSegmentKind::VramVisible, 0x10_0000, 1u64 << 21).unwrap();
+        let a = segment
+            .alloc(0x3000, AllocAlign::Big64k, false, true)
+            .unwrap();
+        let b = segment
+            .alloc(0x1000, AllocAlign::Page4k, true, false)
+            .unwrap();
+        segment.free(a).unwrap();
+        let c = segment
+            .alloc(0x2000, AllocAlign::Page4k, false, true)
+            .unwrap();
+        (b, c)
+    }
+    let (b_a, c_a) = run();
+    let (b_b, c_b) = run();
+    assert_eq!(b_a, b_b);
+    assert_eq!(c_a, c_b);
+    assert_eq!(c_a.base % 4096, 0);
+}
