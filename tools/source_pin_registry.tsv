@@ -32,7 +32,7 @@ src/nvidia/src/gpu/channel_alloc_model.rs	src/nvidia/src/gpu/channel_alloc_model
 src/nvidia/src/gpu/display/edid.rs	src/nvidia/src/gpu/display/edid.rs
 src/nvidia/src/gpu/display/first_modeset_model.rs	src/nvidia/src/gpu/display/first_modeset_model.rs
 src/nvidia/src/gpu/display/flip_chain_model.rs	src/nvidia/src/gpu/display/flip_chain_model.rs
-src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs	src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs
+src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs	src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs	src/nvidia/src/gpu/display/gate5_rm_sequence_model/constants.rs,src/nvidia/src/gpu/display/gate5_rm_sequence_model/gate_policy.rs,src/nvidia/src/gpu/display/gate5_rm_sequence_model/params_route.rs,src/nvidia/src/gpu/display/gate5_rm_sequence_model/params_control.rs,src/nvidia/src/gpu/display/gate5_rm_sequence_model/plan.rs,src/nvidia/src/gpu/display/gate5_rm_sequence_model/training.rs
 src/nvidia/src/gpu/display/hdcp.rs	src/nvidia/src/gpu/display/hdcp.rs
 src/nvidia/src/gpu/display/hdr_static_model.rs	src/nvidia/src/gpu/display/hdr_static_model.rs
 src/nvidia/src/gpu/display/modeset_matrix_model.rs	src/nvidia/src/gpu/display/modeset_matrix_model.rs
