@@ -15,36 +15,6 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_control_interrupt2",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_control_interrupt3",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_enum_vid_pn_cofunc_modality",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_get_scan_line",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_is_supported_vid_pn",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_present",
       "kind": "missing_irql_doc"
     },
@@ -52,18 +22,6 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_query_current_fence",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_recommend_functional_vid_pn",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_recommend_monitor_modes",
       "kind": "missing_irql_doc"
     },
     {
@@ -82,12 +40,6 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_set_vid_pn_source_address_mpo3",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_set_vid_pn_source_visibility",
       "kind": "missing_irql_doc"
     },
     {
@@ -394,6 +346,54 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk/scheduling.rs",
       "handler": "dxgk_ddi_submit_command_virtual",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/vidpn.rs",
+      "handler": "dxgk_ddi_control_interrupt2",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/vidpn.rs",
+      "handler": "dxgk_ddi_control_interrupt3",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/vidpn.rs",
+      "handler": "dxgk_ddi_enum_vid_pn_cofunc_modality",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/vidpn.rs",
+      "handler": "dxgk_ddi_get_scan_line",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/vidpn.rs",
+      "handler": "dxgk_ddi_is_supported_vid_pn",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/vidpn.rs",
+      "handler": "dxgk_ddi_recommend_functional_vid_pn",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/vidpn.rs",
+      "handler": "dxgk_ddi_recommend_monitor_modes",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/vidpn.rs",
+      "handler": "dxgk_ddi_set_vid_pn_source_visibility",
       "kind": "missing_irql_doc"
     },
     {

@@ -1,13 +1,6 @@
 {
   "gaps": [
     {
-      "detail": "while loop in enum_vidpn_cofunc_modality",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_enum_vid_pn_cofunc_modality",
-      "kind": "unbounded_loop",
-      "via": "enum_vidpn_cofunc_modality"
-    },
-    {
       "detail": "handler returns SUCCESS with no substantive calls",
       "file": "kernel-wddm/src/dxgk/display.rs",
       "handler": "dxgk_ddi_set_target_analog_copy_protection",
@@ -83,6 +76,13 @@
       "handler": "dxgk_ddi_set_root_page_table",
       "kind": "unbounded_loop",
       "via": "schedule_and_init_gr0_siblings"
+    },
+    {
+      "detail": "while loop in enum_vidpn_cofunc_modality",
+      "file": "kernel-wddm/src/dxgk/vidpn.rs",
+      "handler": "dxgk_ddi_enum_vid_pn_cofunc_modality",
+      "kind": "unbounded_loop",
+      "via": "enum_vidpn_cofunc_modality"
     },
     {
       "detail": "KeWaitForSingleObject NULL timeout",
