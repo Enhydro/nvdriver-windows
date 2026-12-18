@@ -99,6 +99,7 @@ fn proof_readiness_random_sequences_hold_invariants() {
                         r.notifier_words(),
                         r.notifier_class(),
                         r.ready_to_program(),
+                        r.may_program_head(),
                         r.proof_ready(),
                     );
                     assert_eq!(r, before, "getters mutated the state");
@@ -109,6 +110,10 @@ fn proof_readiness_random_sequences_hold_invariants() {
                 assert!(r.program_flip_ready() && r.registration_ready());
                 assert_ne!(r.binding_generation(), 0);
             }
+            if r.may_program_head() {
+                assert!(r.registration_ready());
+                assert_ne!(r.binding_generation(), 0);
+            }
             if r.proof_ready() {
                 assert_ne!(r.binding_generation(), 0);
                 assert!(r.notifier_valid());
@@ -117,6 +122,7 @@ fn proof_readiness_random_sequences_hold_invariants() {
                 assert!(!r.notifier_valid());
                 assert_eq!(r.notifier_words(), [0; 4]);
                 assert!(!r.ready_to_program());
+                assert!(!r.may_program_head());
                 assert!(!r.proof_ready());
             }
             if r.notifier_valid() {
@@ -154,6 +160,7 @@ fn proof_readiness_clear_is_total_for_every_reason() {
             assert!(!r.notifier_valid());
             assert_eq!(r.notifier_words(), [0; 4]);
             assert!(!r.ready_to_program());
+            assert!(!r.may_program_head());
             assert!(!r.proof_ready());
         }
     }

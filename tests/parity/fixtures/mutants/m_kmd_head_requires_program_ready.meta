@@ -1,0 +1,4 @@
+# B1 rank 1 pin: C4 head bootstrap must not require program_flip_ready.
+# Owning suite: python3 tests/parity/test_flip_program_seat.py
+suite=python3 tests/parity/test_flip_program_seat.py
+expect=KILLED

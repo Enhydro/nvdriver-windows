@@ -1745,14 +1745,15 @@ pub fn program_held_count(state: &VblankChainState) -> u64 {
     state.program_held.load(Ordering::Relaxed)
 }
 
-/// F-A8 seat guard read: the FULL `ready_to_program` predicate
-/// (both ready bits + live binding epoch), unlike the single-bit
-/// submit-seat predicate above.
+/// F-A8 head-bootstrap / non-head seat guard read: registration ready +
+/// live binding, without `program_flip_ready` (the flag the first
+/// successful head publish sets). Non-head submit still gates on
+/// `program_flip_ready` / `ready_to_program`.
 ///
 /// IRQL: DISPATCH_LEVEL under `state_lock` (pure read by the caller;
 /// no state change).
-pub(crate) fn readiness_ready_to_program(state: &VblankChainState) -> bool {
-    state.readiness.ready_to_program()
+pub(crate) fn readiness_may_program_head(state: &VblankChainState) -> bool {
+    state.readiness.may_program_head()
 }
 
 /// F-A8 seat guard read: `token` is the flip-chain head in a

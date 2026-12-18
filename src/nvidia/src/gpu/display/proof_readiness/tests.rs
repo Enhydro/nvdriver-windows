@@ -19,6 +19,7 @@ fn new_is_unbound_and_not_ready() {
     assert_eq!(r.notifier_words(), [0; NOTIFIER_DWORDS]);
     assert_eq!(r.notifier_class(), ProofReadiness::DEFAULT_CLASS);
     assert!(!r.ready_to_program());
+    assert!(!r.may_program_head());
     assert!(!r.proof_ready());
     assert_eq!(r, ProofReadiness::default());
 }
@@ -39,6 +40,63 @@ fn ready_to_program_requires_both_bits_and_a_binding() {
     r.note_program_flip_ready(true);
     r.note_registration_ready(false);
     assert!(!r.ready_to_program());
+}
+
+#[test]
+fn head_gate_true_without_program_bit() {
+    let mut r = ProofReadiness::new();
+    assert!(!r.may_program_head());
+    r.note_registration_ready(true);
+    assert!(!r.may_program_head(), "binding still missing");
+    assert!(r.note_bound(NotifierClass::C67dCore, 1));
+    assert!(!r.program_flip_ready());
+    assert!(
+        r.may_program_head(),
+        "head bootstrap ignores program_flip_ready"
+    );
+    assert!(
+        !r.ready_to_program(),
+        "full gate still needs program_flip_ready"
+    );
+    r.note_registration_ready(false);
+    assert!(!r.may_program_head());
+    assert!(!r.ready_to_program());
+}
+
+#[test]
+fn non_head_gate_requires_program_bit() {
+    let mut r = ProofReadiness::new();
+    r.note_registration_ready(true);
+    assert!(r.note_bound(NotifierClass::C67dCore, 1));
+    assert!(r.may_program_head());
+    assert!(
+        !r.ready_to_program(),
+        "non-head gate requires program_flip_ready"
+    );
+    r.note_program_flip_ready(true);
+    assert!(r.ready_to_program());
+    assert!(r.may_program_head());
+    r.note_program_flip_ready(false);
+    assert!(!r.ready_to_program());
+    assert!(r.may_program_head());
+}
+
+#[test]
+fn clear_resets_head_gate() {
+    for reason in [
+        ClearReason::Stop,
+        ClearReason::TdrReset,
+        ClearReason::Restart,
+        ClearReason::Unbind,
+    ] {
+        let mut r = ProofReadiness::new();
+        r.note_registration_ready(true);
+        assert!(r.note_bound(NotifierClass::C67dCore, 7));
+        assert!(r.may_program_head());
+        r.clear(reason);
+        assert!(!r.may_program_head(), "{reason:?}");
+        assert!(!r.ready_to_program(), "{reason:?}");
+    }
 }
 
 #[test]

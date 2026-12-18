@@ -25,10 +25,12 @@
 //!   There is no partial clear. (The chain's generation counter is not
 //!   reset here; readiness only mirrors the current generation.)
 //! - `ready_to_program` requires the two ready bits and a nonzero
-//!   binding generation; `proof_ready` additionally requires a valid
-//!   sampled record. The program push happens before the sampler, so
-//!   the seat uses `ready_to_program` for the push and `proof_ready`
-//!   for the proof path.
+//!   binding generation; `may_program_head` is the head-bootstrap
+//!   predicate (registration ready + nonzero binding) used before the
+//!   first head publish can set `program_flip_ready`; `proof_ready`
+//!   additionally requires a valid sampled record. The program push
+//!   happens before the sampler, so the seat uses `ready_to_program`
+//!   for the non-head/full gate and `proof_ready` for the proof path.
 //!
 //! Adoption calls are listed in `docs/PROOF_READINESS_SEAM.md`.
 //! Evidence: `[A]`/`[D]`/`[V]` host tests only; no VM/H.
@@ -169,6 +171,14 @@ impl ProofReadiness {
     /// runs after the push, so a valid record is not required.
     pub const fn ready_to_program(&self) -> bool {
         self.program_flip_ready && self.registration_ready && self.binding_generation != 0
+    }
+
+    /// C4 head-bootstrap predicate: registration ready and a live
+    /// binding, deliberately WITHOUT `program_flip_ready` (which the
+    /// first successful head publish sets). Non-head submits still use
+    /// `ready_to_program` / `program_flip_ready`.
+    pub const fn may_program_head(&self) -> bool {
+        self.registration_ready && self.binding_generation != 0
     }
 
     /// True when a live binding and a valid sampled record hold.

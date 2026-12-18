@@ -62,8 +62,8 @@ fn log_program_verdict(token: u64, verdict: u64) {
 }
 
 /// Full pre-encode guard set + pure request/build validation (C4 §4):
-/// F-A8 programmable head + full readiness + F-A4 residency, nonzero
-/// address, F-A12 source/segment/format identity, token-sized release
+/// F-A8 programmable head + head-bootstrap readiness + F-A4 residency,
+/// nonzero address, F-A12 source/segment/format identity, token-sized release
 /// value, `NonTearing` request, and emitted SET_PARAMS format equality.
 fn encode_program_flip(
     state: &VblankChainState,
@@ -76,7 +76,7 @@ fn encode_program_flip(
     binding: &ProgramFlipBinding,
 ) -> Result<WindowFlipStream, u64> {
     let head_ready = crate::vblank_chain::flip_head_programmable(state, token)
-        && crate::vblank_chain::readiness_ready_to_program(state)
+        && crate::vblank_chain::readiness_may_program_head(state)
         && crate::vblank_chain::flip_buffer_resident(state, buffer);
     if !head_ready || address == 0 {
         return Err(SEAT_PROGRAM_REFUSED);

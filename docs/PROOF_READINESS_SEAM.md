@@ -95,6 +95,7 @@ ProofReadiness { program_flip_ready, registration_ready,
 | `note_snapshot(class, words, valid) -> bool` | accepted only while bound and for the bound class; `valid=false` or a mismatch clears the sample |
 | `clear(reason)` | full zero for `Stop`, `TdrReset`, `Restart`, `Unbind`; never partial |
 | `ready_to_program()` | both ready bits + nonzero binding (the sampler runs after the push, so no valid record required) |
+| `may_program_head()` | registration ready + nonzero binding only; C4 head-bootstrap predicate (before the first head publish sets `program_flip_ready`), never a non-head bypass |
 | `proof_ready()` | nonzero binding + a valid sampled record |
 | getters | read-only copies (class/words/epoch/valid/ready bits) |
 
@@ -112,7 +113,7 @@ Allow decision, before encode/push.
 | S1b bind / same-PA rebind | `let e = chain.note_notifier_bound(); readiness.note_bound(class, e);` then publish |
 | S1b per-flip re-arm | `chain.note_notifier_rearmed()` first, before encode/push; sampler after push → `readiness.note_snapshot(class, words, valid)`; publish |
 | S2 registration | `readiness.note_registration_ready(true/false)` |
-| S3/S4 program push | gate on `readiness.ready_to_program()`; after push success ack the chain; on refusal `note_program_refused` exactly once (G5-5's CP-3 API) |
+| S3/S4 program push | C4 head bootstrap gates encode on `readiness.may_program_head()` (registration + live binding, no `program_flip_ready` yet); non-head submit still requires `program_flip_ready` / `ready_to_program()`; after push success publish `program_flip_ready` and ack the chain; on refusal `note_program_refused` exactly once (G5-5's CP-3 API) |
 | Stop | `chain.note_notifier_unbound(); readiness.clear(ClearReason::Stop);` |
 | TDR reset | `chain.note_notifier_unbound(); readiness.clear(ClearReason::TdrReset);` |
 | Restart | `readiness.clear(ClearReason::Restart);` then re-bind (`note_notifier_bound` + `note_bound`) |

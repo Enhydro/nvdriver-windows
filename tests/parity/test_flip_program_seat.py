@@ -108,12 +108,14 @@ class FlipProgramSeatTests(unittest.TestCase):
         enc = _fn_body(self.norm, "encode_program_flip")
         for needle in (
             "flip_head_programmable(",
-            "readiness_ready_to_program(",
+            "readiness_may_program_head(",
             "flip_buffer_resident(",
             "binding_identity_matches(",
         ):
             self.assertIn(needle, enc, needle)
             self.assertLess(enc.index(needle), enc.index("program_flip_request("))
+        self.assertNotIn("readiness_ready_to_program(", enc)
+        self.assertNotIn("program_flip_ready(", enc)
         self.assertLess(enc.index("program_flip_request("), enc.index("build_window_flip_stream("))
         self.assertLess(
             enc.index("build_window_flip_stream("), enc.index("flip_stream_set_params_format(")
