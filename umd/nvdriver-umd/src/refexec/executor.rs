@@ -1,3 +1,15 @@
+use super::blend_depth::clear_stencil;
+use super::draw::{dispatch_draw, draw_indexed_instanced, draw_indexed_topo, draw_instanced};
+use super::resources::{
+    bind_cb, bind_ib, bind_sampler_slot, bind_shader, bind_srv_slot, create_sampler, map_upload,
+    present_flip, set_srv,
+};
+use super::shader::dispatch_cs;
+use super::state::{CbBind, IbBind, Pipe, SampSlot, StageBind};
+use super::surface_ops::{
+    clear_ds_float, clear_dsv, clear_rt_float, clear_rtv, copy_sub, generate_mips, load_indices,
+    load_vertices, resolve_sub,
+};
 use super::*;
 
 pub fn checksum(bytes: &[u8]) -> u32 {
@@ -69,7 +81,7 @@ pub fn execute_shaders<'a>(
     )
 }
 
-pub(crate) fn execute_inner<'a>(
+pub(super) fn execute_inner<'a>(
     bytes: &[u8],
     color: &mut Surface<'a>,
     mut depth: Option<&mut [u8]>,

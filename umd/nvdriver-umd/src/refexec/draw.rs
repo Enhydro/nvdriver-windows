@@ -1,7 +1,12 @@
+use super::raster::{raster, ShaderView};
+use super::resources::cb_views;
+use super::sampling::{read_i32, read_u32};
+use super::shader::link_shaders;
+use super::state::{CbBind, IbBind, Pipe, SampSlot, StageBind};
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_instanced<'a>(
+pub(super) fn draw_instanced<'a>(
     tracker: &PipelineTracker,
     color: &mut Surface<'a>,
     depth: Option<&mut [u8]>,
@@ -65,7 +70,7 @@ pub(crate) fn draw_instanced<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_indexed_instanced<'a>(
+pub(super) fn draw_indexed_instanced<'a>(
     tracker: &PipelineTracker,
     color: &mut Surface<'a>,
     depth: Option<&mut [u8]>,
@@ -130,7 +135,7 @@ pub(crate) fn draw_indexed_instanced<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_indexed_topo<'a>(
+pub(super) fn draw_indexed_topo<'a>(
     tracker: &PipelineTracker,
     color: &mut Surface<'a>,
     depth: Option<&mut [u8]>,
@@ -217,7 +222,7 @@ pub(crate) fn draw_indexed_topo<'a>(
     )
 }
 
-pub(crate) fn read_ib(
+pub(super) fn read_ib(
     bytes: &[u8],
     width: usize,
     start: u32,
@@ -240,7 +245,7 @@ pub(crate) fn read_ib(
     }
 }
 
-pub(crate) fn vertex_slot(index: u32, base: i32, vert_count: u16) -> Result<u32, ExecError> {
+pub(super) fn vertex_slot(index: u32, base: i32, vert_count: u16) -> Result<u32, ExecError> {
     let sum = (index as i64)
         .checked_add(i64::from(base))
         .ok_or(ExecError::Shader)?;
@@ -250,14 +255,14 @@ pub(crate) fn vertex_slot(index: u32, base: i32, vert_count: u16) -> Result<u32,
     Ok(sum as u32)
 }
 
-pub(crate) fn blob_range(blob: &[u8], off: u32, len: u32) -> Result<&[u8], ExecError> {
+pub(super) fn blob_range(blob: &[u8], off: u32, len: u32) -> Result<&[u8], ExecError> {
     let start = off as usize;
     let end = start.checked_add(len as usize).ok_or(ExecError::Shader)?;
     blob.get(start..end).ok_or(ExecError::Shader)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn dispatch_draw<'a>(
+pub(super) fn dispatch_draw<'a>(
     tracker: &PipelineTracker,
     color: &mut Surface<'a>,
     depth: Option<&mut [u8]>,

@@ -1,6 +1,8 @@
+use super::sampling::{read_f32, read_i32, read_u32};
+use super::state::{CbBind, IbBind, SampSlot, StageBind};
 use super::*;
 
-pub(crate) fn bind_srv_slot(payload: &[u8], slots: &mut [bool; 4]) -> Result<(), ExecError> {
+pub(super) fn bind_srv_slot(payload: &[u8], slots: &mut [bool; 4]) -> Result<(), ExecError> {
     if payload.len() != 4 || payload[0] > 3 {
         return Err(ExecError::Stream(StreamError::Corrupt));
     }
@@ -8,7 +10,7 @@ pub(crate) fn bind_srv_slot(payload: &[u8], slots: &mut [bool; 4]) -> Result<(),
     Ok(())
 }
 
-pub(crate) fn bind_sampler_slot(
+pub(super) fn bind_sampler_slot(
     payload: &[u8],
     slots: &mut [SampSlot; 4],
 ) -> Result<(), ExecError> {
@@ -28,7 +30,7 @@ pub(crate) fn bind_sampler_slot(
     Ok(())
 }
 
-pub(crate) fn create_sampler(payload: &[u8], slots: &mut [SampSlot; 4]) -> Result<(), ExecError> {
+pub(super) fn create_sampler(payload: &[u8], slots: &mut [SampSlot; 4]) -> Result<(), ExecError> {
     if payload.len() != 16 {
         return Err(ExecError::Stream(StreamError::Corrupt));
     }
@@ -57,7 +59,7 @@ pub(crate) fn create_sampler(payload: &[u8], slots: &mut [SampSlot; 4]) -> Resul
     Ok(())
 }
 
-pub(crate) fn set_srv(
+pub(super) fn set_srv(
     payload: &[u8],
     slots: &mut [SampSlot; 4],
     bound: &mut [bool; 4],
@@ -75,7 +77,7 @@ pub(crate) fn set_srv(
     Ok(())
 }
 
-pub(crate) fn map_upload(
+pub(super) fn map_upload(
     color: &mut Surface<'_>,
     payload: &[u8],
     shaders: Option<&ShaderMem<'_>>,
@@ -130,7 +132,7 @@ pub(crate) fn map_upload(
     Ok(())
 }
 
-pub(crate) fn present_flip(
+pub(super) fn present_flip(
     color: &Surface<'_>,
     payload: &[u8],
     shaders: Option<&mut ShaderMem<'_>>,
@@ -171,7 +173,7 @@ pub(crate) fn present_flip(
     Ok(())
 }
 
-pub(crate) fn bind_ib(payload: &[u8], slot: &mut IbBind) -> Result<(), ExecError> {
+pub(super) fn bind_ib(payload: &[u8], slot: &mut IbBind) -> Result<(), ExecError> {
     if payload.len() != 12 {
         return Err(ExecError::Stream(StreamError::Corrupt));
     }
@@ -195,7 +197,7 @@ pub(crate) fn bind_ib(payload: &[u8], slot: &mut IbBind) -> Result<(), ExecError
     Ok(())
 }
 
-pub(crate) fn bind_cb(payload: &[u8], slots: &mut [CbBind; 4]) -> Result<(), ExecError> {
+pub(super) fn bind_cb(payload: &[u8], slots: &mut [CbBind; 4]) -> Result<(), ExecError> {
     if payload.len() != 16 || payload[0] > 3 {
         return Err(ExecError::Stream(StreamError::Corrupt));
     }
@@ -212,7 +214,7 @@ pub(crate) fn bind_cb(payload: &[u8], slots: &mut [CbBind; 4]) -> Result<(), Exe
     Ok(())
 }
 
-pub(crate) fn cb_views<'a>(
+pub(super) fn cb_views<'a>(
     blob: &'a [u8],
     slots: &[CbBind; 4],
 ) -> Result<[&'a [u8]; 4], ExecError> {
@@ -234,7 +236,7 @@ pub(crate) fn cb_views<'a>(
     Ok(out)
 }
 
-pub(crate) fn bind_shader(
+pub(super) fn bind_shader(
     payload: &[u8],
     vs: &mut StageBind,
     ps: &mut StageBind,

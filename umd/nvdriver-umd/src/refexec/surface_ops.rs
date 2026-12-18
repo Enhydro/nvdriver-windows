@@ -1,6 +1,8 @@
+use super::blend_depth::{depth_bpp, encode_depth};
+use super::sampling::{format_code, pack, read_f32, read_i32, read_u32};
 use super::*;
 
-pub(crate) fn clear_rt_float(color: &mut Surface<'_>, payload: &[u8]) -> Result<(), ExecError> {
+pub(super) fn clear_rt_float(color: &mut Surface<'_>, payload: &[u8]) -> Result<(), ExecError> {
     if payload.len() != 36 {
         return Err(ExecError::Stream(StreamError::Corrupt));
     }
@@ -24,7 +26,7 @@ pub(crate) fn clear_rt_float(color: &mut Surface<'_>, payload: &[u8]) -> Result<
     clear(color, rect, &pixel[..len]).map_err(ExecError::Surface)
 }
 
-pub(crate) fn encode_clear(
+pub(super) fn encode_clear(
     kind: u32,
     rgba: [f32; 4],
 ) -> Result<([u8; 4], usize, Format), ExecError> {
@@ -65,7 +67,7 @@ pub(crate) fn encode_clear(
     }
 }
 
-pub(crate) fn round_even_positive(value: f32) -> u32 {
+pub(super) fn round_even_positive(value: f32) -> u32 {
     if !value.is_finite() || value <= 0.0 {
         return 0;
     }
@@ -79,7 +81,7 @@ pub(crate) fn round_even_positive(value: f32) -> u32 {
     }
 }
 
-pub(crate) fn unorm8(value: f32) -> u8 {
+pub(super) fn unorm8(value: f32) -> u8 {
     if value.is_nan() || value <= 0.0 {
         return 0;
     }
@@ -89,7 +91,7 @@ pub(crate) fn unorm8(value: f32) -> u8 {
     round_even_positive(value * 255.0).min(255) as u8
 }
 
-pub(crate) fn snorm8(value: f32) -> i8 {
+pub(super) fn snorm8(value: f32) -> i8 {
     if value.is_nan() {
         return 0;
     }
@@ -109,7 +111,7 @@ pub(crate) fn snorm8(value: f32) -> i8 {
     signed.clamp(-127, 127) as i8
 }
 
-pub(crate) fn linear_to_srgb(value: f32) -> f32 {
+pub(super) fn linear_to_srgb(value: f32) -> f32 {
     if value.is_nan() || value <= 0.0 {
         0.0
     } else if value >= 1.0 {
@@ -121,7 +123,7 @@ pub(crate) fn linear_to_srgb(value: f32) -> f32 {
     }
 }
 
-pub(crate) fn clear_ds_float(
+pub(super) fn clear_ds_float(
     width: u32,
     height: u32,
     depth: Option<&mut [u8]>,
@@ -179,7 +181,7 @@ pub(crate) fn clear_ds_float(
     Ok(())
 }
 
-pub(crate) fn resolve_sub(color: &mut Surface<'_>, payload: &[u8]) -> Result<(), ExecError> {
+pub(super) fn resolve_sub(color: &mut Surface<'_>, payload: &[u8]) -> Result<(), ExecError> {
     if payload.len() != 28 {
         return Err(ExecError::Stream(StreamError::Corrupt));
     }
@@ -239,7 +241,7 @@ pub(crate) fn resolve_sub(color: &mut Surface<'_>, payload: &[u8]) -> Result<(),
     Ok(())
 }
 
-pub(crate) fn generate_mips(color: &mut Surface<'_>, payload: &[u8]) -> Result<(), ExecError> {
+pub(super) fn generate_mips(color: &mut Surface<'_>, payload: &[u8]) -> Result<(), ExecError> {
     if payload.len() != 4 || !(1..=4).contains(&payload[0]) {
         return Err(ExecError::Stream(StreamError::Corrupt));
     }
@@ -298,7 +300,7 @@ pub(crate) fn generate_mips(color: &mut Surface<'_>, payload: &[u8]) -> Result<(
     Ok(())
 }
 
-pub(crate) fn rects_overlap(src: Rect, dst_x: i32, dst_y: i32, dw: u32, dh: u32) -> bool {
+pub(super) fn rects_overlap(src: Rect, dst_x: i32, dst_y: i32, dw: u32, dh: u32) -> bool {
     let src_r = src.x.saturating_add(src.width as i32);
     let src_b = src.y.saturating_add(src.height as i32);
     let dst_r = dst_x.saturating_add(dw as i32);
@@ -306,7 +308,7 @@ pub(crate) fn rects_overlap(src: Rect, dst_x: i32, dst_y: i32, dw: u32, dh: u32)
     src.x < dst_r && dst_x < src_r && src.y < dst_b && dst_y < src_b
 }
 
-pub(crate) fn pixel_offset(
+pub(super) fn pixel_offset(
     color: &Surface<'_>,
     x: u32,
     y: u32,
@@ -320,7 +322,7 @@ pub(crate) fn pixel_offset(
         .ok_or(ExecError::Surface(SurfaceError::Overflow))
 }
 
-pub(crate) fn pixel_byte(color: &Surface<'_>, x: i32, y: i32, channel: usize) -> Option<u8> {
+pub(super) fn pixel_byte(color: &Surface<'_>, x: i32, y: i32, channel: usize) -> Option<u8> {
     if x < 0 || y < 0 {
         return None;
     }
@@ -328,7 +330,7 @@ pub(crate) fn pixel_byte(color: &Surface<'_>, x: i32, y: i32, channel: usize) ->
     color.data.get(at).copied()
 }
 
-pub(crate) fn avg4(samples: [u8; 4]) -> u8 {
+pub(super) fn avg4(samples: [u8; 4]) -> u8 {
     let sum = u32::from(samples[0])
         + u32::from(samples[1])
         + u32::from(samples[2])
@@ -343,7 +345,7 @@ pub(crate) fn avg4(samples: [u8; 4]) -> u8 {
     rounded.min(255) as u8
 }
 
-pub(crate) fn clear_rtv(color: &mut Surface<'_>, payload: &[u8]) -> Result<(), ExecError> {
+pub(super) fn clear_rtv(color: &mut Surface<'_>, payload: &[u8]) -> Result<(), ExecError> {
     if payload.len() != 24 {
         return Err(ExecError::Stream(StreamError::Corrupt));
     }
@@ -362,7 +364,7 @@ pub(crate) fn clear_rtv(color: &mut Surface<'_>, payload: &[u8]) -> Result<(), E
     clear(color, rect, &pixel).map_err(ExecError::Surface)
 }
 
-pub(crate) fn clear_dsv(
+pub(super) fn clear_dsv(
     width: u32,
     height: u32,
     depth: Option<&mut [u8]>,
@@ -409,7 +411,7 @@ pub(crate) fn clear_dsv(
     Ok(())
 }
 
-pub(crate) fn copy_sub(color: &mut Surface<'_>, payload: &[u8]) -> Result<(), ExecError> {
+pub(super) fn copy_sub(color: &mut Surface<'_>, payload: &[u8]) -> Result<(), ExecError> {
     if payload.len() != 24 {
         return Err(ExecError::Stream(StreamError::Corrupt));
     }
@@ -431,7 +433,7 @@ pub(crate) fn copy_sub(color: &mut Surface<'_>, payload: &[u8]) -> Result<(), Ex
     copy_rect_same(color.data, desc, dst_x, dst_y, desc, src).map_err(ExecError::Surface)
 }
 
-pub(crate) fn load_vertices(
+pub(super) fn load_vertices(
     payload: &[u8],
     scratch: &mut [f32],
     rgba: &mut [u8; 4],
@@ -462,7 +464,7 @@ pub(crate) fn load_vertices(
     Ok(count)
 }
 
-pub(crate) fn load_indices(payload: &[u8], dst: &mut [u32]) -> Result<u16, ExecError> {
+pub(super) fn load_indices(payload: &[u8], dst: &mut [u32]) -> Result<u16, ExecError> {
     if payload.len() < 4 {
         return Err(ExecError::Stream(StreamError::Corrupt));
     }

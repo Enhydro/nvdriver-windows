@@ -1,37 +1,41 @@
+use super::blend_depth::{blend_bytes, coverage_pass, fixed_scissor_allows, store_mrt};
+use super::sampling::{pack, read_i32, read_u32, unpack};
+use super::shader::eval_ps;
+use super::state::{Pipe, VARYINGS};
 use super::*;
 
 #[derive(Clone, Copy)]
-pub(crate) struct ShaderView<'a> {
-    pub(crate) ps: &'a [crate::dxbc::Inst],
-    pub(crate) vs_out: &'a [[f32; 4]],
-    pub(crate) icb: &'a [[f32; 4]],
-    pub(crate) cb: [&'a [u8]; 4],
-    pub(crate) textures: [Option<&'a Surface<'a>>; 4],
-    pub(crate) filters: [u8; 4],
-    pub(crate) addresses: [u8; 4],
-    pub(crate) tex_on: [bool; 4],
-    pub(crate) samp_on: [bool; 4],
-    pub(crate) mip_bias: [f32; 4],
-    pub(crate) aniso: [u8; 4],
-    pub(crate) border: [[u8; 4]; 4],
-    pub(crate) srgb: [bool; 4],
-    pub(crate) mips: [u8; 4],
-    pub(crate) budget: u32,
+pub(super) struct ShaderView<'a> {
+    pub(super) ps: &'a [crate::dxbc::Inst],
+    pub(super) vs_out: &'a [[f32; 4]],
+    pub(super) icb: &'a [[f32; 4]],
+    pub(super) cb: [&'a [u8]; 4],
+    pub(super) textures: [Option<&'a Surface<'a>>; 4],
+    pub(super) filters: [u8; 4],
+    pub(super) addresses: [u8; 4],
+    pub(super) tex_on: [bool; 4],
+    pub(super) samp_on: [bool; 4],
+    pub(super) mip_bias: [f32; 4],
+    pub(super) aniso: [u8; 4],
+    pub(super) border: [[u8; 4]; 4],
+    pub(super) srgb: [bool; 4],
+    pub(super) mips: [u8; 4],
+    pub(super) budget: u32,
 }
 
-pub(crate) struct Paint<'color, 'data, 'depth, 'tex, 'pipe, 'sh, 'mrt> {
-    pub(crate) color: &'color mut Surface<'data>,
-    pub(crate) depth: Option<&'depth mut [u8]>,
-    pub(crate) texture: Option<&'tex Surface<'tex>>,
-    pub(crate) pipe: &'pipe Pipe,
-    pub(crate) scissor: Option<crate::state::Scissor>,
-    pub(crate) rgba: [u8; 4],
-    pub(crate) shader: Option<&'sh ShaderView<'sh>>,
-    pub(crate) mrt: &'mrt mut [[u8; 4]],
+pub(super) struct Paint<'color, 'data, 'depth, 'tex, 'pipe, 'sh, 'mrt> {
+    pub(super) color: &'color mut Surface<'data>,
+    pub(super) depth: Option<&'depth mut [u8]>,
+    pub(super) texture: Option<&'tex Surface<'tex>>,
+    pub(super) pipe: &'pipe Pipe,
+    pub(super) scissor: Option<crate::state::Scissor>,
+    pub(super) rgba: [u8; 4],
+    pub(super) shader: Option<&'sh ShaderView<'sh>>,
+    pub(super) mrt: &'mrt mut [[u8; 4]],
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn raster(
+pub(super) fn raster(
     tracker: &PipelineTracker,
     color: &mut Surface<'_>,
     depth: Option<&mut [u8]>,
@@ -146,14 +150,14 @@ pub(crate) fn raster(
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Vert {
-    pub(crate) xy: (f32, f32),
-    pub(crate) uv: (f32, f32),
-    pub(crate) slot: u32,
+pub(super) struct Vert {
+    pub(super) xy: (f32, f32),
+    pub(super) uv: (f32, f32),
+    pub(super) slot: u32,
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn placed(
+pub(super) fn placed(
     scratch: &[f32],
     indices: &[u32],
     vert_count: u16,
@@ -207,7 +211,7 @@ pub(crate) fn placed(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn emit_tri(
+pub(super) fn emit_tri(
     paint: &mut Paint<'_, '_, '_, '_, '_, '_, '_>,
     scratch: &[f32],
     indices: &[u32],
@@ -259,7 +263,7 @@ pub(crate) fn emit_tri(
     fill_triangle(paint, a, b, c)
 }
 
-pub(crate) fn screen(
+pub(super) fn screen(
     ndc_x: f32,
     ndc_y: f32,
     viewport: &crate::state::Viewport,
@@ -276,7 +280,7 @@ pub(crate) fn screen(
     }
 }
 
-pub(crate) fn facing_ok(a: (f32, f32), b: (f32, f32), c: (f32, f32), pipe: &Pipe) -> bool {
+pub(super) fn facing_ok(a: (f32, f32), b: (f32, f32), c: (f32, f32), pipe: &Pipe) -> bool {
     let area = edge(a, b, c.0, c.1);
     if !area.is_finite() || area == 0.0 {
         return false;
@@ -290,7 +294,7 @@ pub(crate) fn facing_ok(a: (f32, f32), b: (f32, f32), c: (f32, f32), pipe: &Pipe
     }
 }
 
-pub(crate) fn fill_triangle(
+pub(super) fn fill_triangle(
     paint: &mut Paint<'_, '_, '_, '_, '_, '_, '_>,
     a: Vert,
     b: Vert,
@@ -344,7 +348,7 @@ pub(crate) fn fill_triangle(
     Ok(())
 }
 
-pub(crate) fn stroke(paint: &mut Paint<'_, '_, '_, '_, '_, '_, '_>, a: (f32, f32), b: (f32, f32)) {
+pub(super) fn stroke(paint: &mut Paint<'_, '_, '_, '_, '_, '_, '_>, a: (f32, f32), b: (f32, f32)) {
     if !a.0.is_finite() || !a.1.is_finite() || !b.0.is_finite() || !b.1.is_finite() {
         return;
     }
@@ -395,7 +399,7 @@ pub(crate) fn stroke(paint: &mut Paint<'_, '_, '_, '_, '_, '_, '_>, a: (f32, f32
     }
 }
 
-pub(crate) fn rejected_by_scissor(scissor: Option<crate::state::Scissor>, x: u32, y: u32) -> bool {
+pub(super) fn rejected_by_scissor(scissor: Option<crate::state::Scissor>, x: u32, y: u32) -> bool {
     let Some(rect) = scissor else {
         return false;
     };
@@ -405,7 +409,7 @@ pub(crate) fn rejected_by_scissor(scissor: Option<crate::state::Scissor>, x: u32
         || (y as i32) >= rect.bottom
 }
 
-pub(crate) fn shade(
+pub(super) fn shade(
     paint: &mut Paint<'_, '_, '_, '_, '_, '_, '_>,
     x: u32,
     y: u32,
@@ -422,7 +426,7 @@ pub(crate) fn shade(
     shade_rgba(paint, x, y, src);
 }
 
-pub(crate) fn shade_rgba(
+pub(super) fn shade_rgba(
     paint: &mut Paint<'_, '_, '_, '_, '_, '_, '_>,
     x: u32,
     y: u32,
@@ -454,7 +458,7 @@ pub(crate) fn shade_rgba(
     }
 }
 
-pub(crate) fn covered(a: (f32, f32), b: (f32, f32), c: (f32, f32), px: f32, py: f32) -> bool {
+pub(super) fn covered(a: (f32, f32), b: (f32, f32), c: (f32, f32), px: f32, py: f32) -> bool {
     if !px.is_finite() || !py.is_finite() {
         return false;
     }
@@ -472,23 +476,23 @@ pub(crate) fn covered(a: (f32, f32), b: (f32, f32), c: (f32, f32), px: f32, py: 
     edge_in(e0, a, b, positive) && edge_in(e1, b, c, positive) && edge_in(e2, c, a, positive)
 }
 
-pub(crate) fn edge_in(value: f32, start: (f32, f32), end: (f32, f32), positive: bool) -> bool {
+pub(super) fn edge_in(value: f32, start: (f32, f32), end: (f32, f32), positive: bool) -> bool {
     let inside = if positive { value > 0.0 } else { value < 0.0 };
     inside || (value == 0.0 && top_left(start, end))
 }
 
 /// Y-down. A left edge walks downward. A top edge is horizontal and walks left.
-pub(crate) fn top_left(start: (f32, f32), end: (f32, f32)) -> bool {
+pub(super) fn top_left(start: (f32, f32), end: (f32, f32)) -> bool {
     let dx = end.0 - start.0;
     let dy = end.1 - start.1;
     dy > 0.0 || (dy == 0.0 && dx < 0.0)
 }
 
-pub(crate) fn edge(p: (f32, f32), q: (f32, f32), px: f32, py: f32) -> f32 {
+pub(super) fn edge(p: (f32, f32), q: (f32, f32), px: f32, py: f32) -> f32 {
     (q.0 - p.0) * (py - p.1) - (q.1 - p.1) * (px - p.0)
 }
 
-pub(crate) fn bary_uv(a: Vert, b: Vert, c: Vert, px: f32, py: f32) -> Option<(f32, f32)> {
+pub(super) fn bary_uv(a: Vert, b: Vert, c: Vert, px: f32, py: f32) -> Option<(f32, f32)> {
     let area = edge(a.xy, b.xy, c.xy.0, c.xy.1);
     if !area.is_finite() || area == 0.0 {
         return None;

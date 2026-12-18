@@ -1,7 +1,11 @@
+use super::blend_depth::to_byte;
+use super::raster::{edge, ShaderView, Vert};
+use super::sampling::read_u32;
+use super::state::{PsColor, StageBind, VARYINGS};
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn link_shaders(
+pub(super) fn link_shaders(
     mem: &mut ShaderMem<'_>,
     vs: &StageBind,
     ps: &StageBind,
@@ -46,7 +50,7 @@ pub(crate) fn link_shaders(
     }
 }
 
-pub(crate) fn blob_slice<'a>(blob: &'a [u8], bind: &StageBind) -> Result<&'a [u8], ExecError> {
+pub(super) fn blob_slice<'a>(blob: &'a [u8], bind: &StageBind) -> Result<&'a [u8], ExecError> {
     let start = bind.off as usize;
     let end = start
         .checked_add(bind.len as usize)
@@ -54,7 +58,7 @@ pub(crate) fn blob_slice<'a>(blob: &'a [u8], bind: &StageBind) -> Result<&'a [u8
     blob.get(start..end).ok_or(ExecError::Shader)
 }
 
-pub(crate) fn store_attr(scratch: &[f32], stride: u16, slot: u16, vs_out: &mut [[f32; 4]]) {
+pub(super) fn store_attr(scratch: &[f32], stride: u16, slot: u16, vs_out: &mut [[f32; 4]]) {
     let at = (slot as usize).saturating_mul(stride as usize);
     let mut position = [0f32, 0.0, 0.0, 1.0];
     position[0] = scratch.get(at).copied().unwrap_or(0.0);
@@ -74,7 +78,7 @@ pub(crate) fn store_attr(scratch: &[f32], stride: u16, slot: u16, vs_out: &mut [
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn run_vs(
+pub(super) fn run_vs(
     code: &[crate::dxbc::Inst],
     scratch: &[f32],
     stride: u16,
@@ -118,7 +122,7 @@ pub(crate) fn run_vs(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn eval_ps(
+pub(super) fn eval_ps(
     view: &ShaderView<'_>,
     a: Vert,
     b: Vert,
@@ -188,7 +192,7 @@ pub(crate) fn eval_ps(
     }
 }
 
-pub(crate) fn safe_inv(w: f32) -> f32 {
+pub(super) fn safe_inv(w: f32) -> f32 {
     if w.is_finite() && w.abs() > 1.0e-8 {
         1.0 / w
     } else {
@@ -196,7 +200,7 @@ pub(crate) fn safe_inv(w: f32) -> f32 {
     }
 }
 
-pub(crate) fn persp(w: [f32; 3], sample: [f32; 3], inv: [f32; 3]) -> f32 {
+pub(super) fn persp(w: [f32; 3], sample: [f32; 3], inv: [f32; 3]) -> f32 {
     let den = w[0] * inv[0] + w[1] * inv[1] + w[2] * inv[2];
     if !den.is_finite() || den == 0.0 {
         return 0.0;
@@ -204,7 +208,7 @@ pub(crate) fn persp(w: [f32; 3], sample: [f32; 3], inv: [f32; 3]) -> f32 {
     (w[0] * inv[0] * sample[0] + w[1] * inv[1] * sample[1] + w[2] * inv[2] * sample[2]) / den
 }
 
-pub(crate) fn bary_w(
+pub(super) fn bary_w(
     a: (f32, f32),
     b: (f32, f32),
     c: (f32, f32),
@@ -225,7 +229,7 @@ pub(crate) fn bary_w(
     }
 }
 
-pub(crate) fn dispatch_cs(
+pub(super) fn dispatch_cs(
     payload: &[u8],
     cs: &StageBind,
     shaders: Option<&mut ShaderMem<'_>>,
@@ -292,7 +296,7 @@ pub(crate) fn dispatch_cs(
     Ok(())
 }
 
-pub(crate) fn thread_dims(code: &[crate::dxbc::Inst]) -> Result<[u32; 3], ExecError> {
+pub(super) fn thread_dims(code: &[crate::dxbc::Inst]) -> Result<[u32; 3], ExecError> {
     let mut dims = None;
     for inst in code {
         if inst.op == crate::dxbc::OP_DCL_THREAD_GROUP {

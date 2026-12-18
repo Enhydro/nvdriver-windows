@@ -1,3 +1,4 @@
+use super::blend_depth::{to_byte, to_unit};
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -99,7 +100,7 @@ pub(crate) fn sample_ref(tex: &Surface<'_>, query: SampleQuery) -> [f32; 4] {
     }
 }
 
-pub(crate) fn aniso_offset(query: SampleQuery, width: u32, height: u32) -> (f32, f32) {
+pub(super) fn aniso_offset(query: SampleQuery, width: u32, height: u32) -> (f32, f32) {
     let rx = (query.dudx * width as f32).abs();
     let ry = (query.dvdy * height as f32).abs();
     if rx >= ry && width > 0 {
@@ -111,7 +112,7 @@ pub(crate) fn aniso_offset(query: SampleQuery, width: u32, height: u32) -> (f32,
     }
 }
 
-pub(crate) fn mip_origin(tex: &Surface<'_>, level: u32) -> Option<(u32, u32, usize)> {
+pub(super) fn mip_origin(tex: &Surface<'_>, level: u32) -> Option<(u32, u32, usize)> {
     let bpp = tex.format.bytes_per_pixel() as usize;
     if level == 0 {
         return Some((tex.width, tex.height, 0));
@@ -133,7 +134,7 @@ pub(crate) fn mip_origin(tex: &Surface<'_>, level: u32) -> Option<(u32, u32, usi
     Some((width, height, origin))
 }
 
-pub(crate) fn filtered_mip(
+pub(super) fn filtered_mip(
     tex: &Surface<'_>,
     origin: usize,
     width: u32,
@@ -204,7 +205,7 @@ pub(crate) fn filtered_mip(
     out
 }
 
-pub(crate) fn decode_texel(px: [u8; 4], srgb: bool) -> [f32; 4] {
+pub(super) fn decode_texel(px: [u8; 4], srgb: bool) -> [f32; 4] {
     let unit = to_unit(px);
     if srgb {
         [
@@ -218,7 +219,7 @@ pub(crate) fn decode_texel(px: [u8; 4], srgb: bool) -> [f32; 4] {
     }
 }
 
-pub(crate) fn srgb_to_linear(value: f32) -> f32 {
+pub(super) fn srgb_to_linear(value: f32) -> f32 {
     if !value.is_finite() || value <= 0.0 {
         return 0.0;
     }
@@ -232,7 +233,7 @@ pub(crate) fn srgb_to_linear(value: f32) -> f32 {
     }
 }
 
-pub(crate) fn read_mip(tex: &Surface<'_>, origin: usize, width: u32, x: u32, y: u32) -> [u8; 4] {
+pub(super) fn read_mip(tex: &Surface<'_>, origin: usize, width: u32, x: u32, y: u32) -> [u8; 4] {
     let bpp = tex.format.bytes_per_pixel() as usize;
     let at = origin
         .saturating_add(
@@ -250,7 +251,7 @@ pub(crate) fn read_mip(tex: &Surface<'_>, origin: usize, width: u32, x: u32, y: 
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn read_address(
+pub(super) fn read_address(
     tex: &Surface<'_>,
     origin: usize,
     width: u32,
@@ -321,7 +322,7 @@ pub(crate) fn sample(tex: &Surface<'_>, u: f32, v: f32, filter: u8, address: u8)
     out
 }
 
-pub(crate) fn map_texel(t: f32, size: u32, mode: u8) -> u32 {
+pub(super) fn map_texel(t: f32, size: u32, mode: u8) -> u32 {
     if size == 0 || !t.is_finite() {
         return 0;
     }
@@ -336,7 +337,7 @@ pub(crate) fn map_texel(t: f32, size: u32, mode: u8) -> u32 {
     index_mode(i, size, mode)
 }
 
-pub(crate) fn map_cont(t: f32, size: u32, mode: u8) -> f32 {
+pub(super) fn map_cont(t: f32, size: u32, mode: u8) -> f32 {
     let s = size as f32;
     match mode {
         0 => wrap01(t) * s,
@@ -345,7 +346,7 @@ pub(crate) fn map_cont(t: f32, size: u32, mode: u8) -> f32 {
     }
 }
 
-pub(crate) fn wrap01(t: f32) -> f32 {
+pub(super) fn wrap01(t: f32) -> f32 {
     let x = t.rem_euclid(1.0);
     if x.is_finite() && (0.0..1.0).contains(&x) {
         x
@@ -354,7 +355,7 @@ pub(crate) fn wrap01(t: f32) -> f32 {
     }
 }
 
-pub(crate) fn mirror01(t: f32) -> f32 {
+pub(super) fn mirror01(t: f32) -> f32 {
     let m = t.rem_euclid(2.0);
     if !m.is_finite() {
         return 0.0;
@@ -378,7 +379,7 @@ pub(crate) fn fetch(tex: &Surface<'_>, x: u32, y: u32) -> [u8; 4] {
     unpack(tex.format, &raw)
 }
 
-pub(crate) fn fetch_mode(tex: &Surface<'_>, x: i32, y: i32, mode: u8) -> [u8; 4] {
+pub(super) fn fetch_mode(tex: &Surface<'_>, x: i32, y: i32, mode: u8) -> [u8; 4] {
     fetch(
         tex,
         index_mode(x, tex.width, mode),
@@ -386,7 +387,7 @@ pub(crate) fn fetch_mode(tex: &Surface<'_>, x: i32, y: i32, mode: u8) -> [u8; 4]
     )
 }
 
-pub(crate) fn index_mode(i: i32, size: u32, mode: u8) -> u32 {
+pub(super) fn index_mode(i: i32, size: u32, mode: u8) -> u32 {
     if size == 0 || size > i32::MAX as u32 {
         return 0;
     }
@@ -415,7 +416,7 @@ pub(crate) fn index_mode(i: i32, size: u32, mode: u8) -> u32 {
     }
 }
 
-pub(crate) fn unpack(format: Format, px: &[u8]) -> [u8; 4] {
+pub(super) fn unpack(format: Format, px: &[u8]) -> [u8; 4] {
     let b0 = px.first().copied().unwrap_or(0);
     let b1 = px.get(1).copied().unwrap_or(0);
     let b2 = px.get(2).copied().unwrap_or(0);
@@ -426,14 +427,14 @@ pub(crate) fn unpack(format: Format, px: &[u8]) -> [u8; 4] {
     }
 }
 
-pub(crate) fn pack(format: Format, rgba: [u8; 4]) -> [u8; 4] {
+pub(super) fn pack(format: Format, rgba: [u8; 4]) -> [u8; 4] {
     match format {
         Format::B8G8R8A8 => [rgba[2], rgba[1], rgba[0], rgba[3]],
         _ => rgba,
     }
 }
 
-pub(crate) fn format_code(format: Format) -> u32 {
+pub(super) fn format_code(format: Format) -> u32 {
     match format {
         Format::B8G8R8A8 => 0,
         Format::R8G8B8A8 => 1,
@@ -441,7 +442,7 @@ pub(crate) fn format_code(format: Format) -> u32 {
     }
 }
 
-pub(crate) fn read_u32(bytes: &[u8], at: usize) -> u32 {
+pub(super) fn read_u32(bytes: &[u8], at: usize) -> u32 {
     let mut raw = [0u8; 4];
     if let Some(src) = bytes.get(at..at + 4) {
         raw.copy_from_slice(src);
@@ -449,10 +450,10 @@ pub(crate) fn read_u32(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(raw)
 }
 
-pub(crate) fn read_i32(bytes: &[u8], at: usize) -> i32 {
+pub(super) fn read_i32(bytes: &[u8], at: usize) -> i32 {
     read_u32(bytes, at) as i32
 }
 
-pub(crate) fn read_f32(bytes: &[u8], at: usize) -> f32 {
+pub(super) fn read_f32(bytes: &[u8], at: usize) -> f32 {
     f32::from_le_bytes(read_u32(bytes, at).to_le_bytes())
 }

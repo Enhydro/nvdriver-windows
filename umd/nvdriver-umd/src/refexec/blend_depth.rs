@@ -1,6 +1,8 @@
+use super::sampling::{read_f32, read_i32, read_u32};
+use super::state::Pipe;
 use super::*;
 
-pub(crate) fn depth_bpp(format: u8) -> usize {
+pub(super) fn depth_bpp(format: u8) -> usize {
     match format {
         1 => 2,
         2 | 3 => 4,
@@ -8,7 +10,7 @@ pub(crate) fn depth_bpp(format: u8) -> usize {
     }
 }
 
-pub(crate) fn encode_depth(format: u8, slot: &mut [u8], z: f32) {
+pub(super) fn encode_depth(format: u8, slot: &mut [u8], z: f32) {
     if !z.is_finite() {
         return;
     }
@@ -37,7 +39,7 @@ pub(crate) fn encode_depth(format: u8, slot: &mut [u8], z: f32) {
     }
 }
 
-pub(crate) fn decode_depth(format: u8, slot: &[u8]) -> f32 {
+pub(super) fn decode_depth(format: u8, slot: &[u8]) -> f32 {
     match format {
         1 => {
             let raw = u16::from_le_bytes([
@@ -52,7 +54,7 @@ pub(crate) fn decode_depth(format: u8, slot: &[u8]) -> f32 {
     }
 }
 
-pub(crate) fn store_mrt(
+pub(super) fn store_mrt(
     mrt: &mut [[u8; 4]],
     width: u32,
     height: u32,
@@ -72,7 +74,7 @@ pub(crate) fn store_mrt(
     }
 }
 
-pub(crate) fn clear_stencil(
+pub(super) fn clear_stencil(
     width: u32,
     height: u32,
     depth: Option<&mut [u8]>,
@@ -114,7 +116,7 @@ pub(crate) fn clear_stencil(
     Ok(())
 }
 
-pub(crate) fn coverage_pass(
+pub(super) fn coverage_pass(
     depth: Option<&mut [u8]>,
     width: u32,
     x: u32,
@@ -171,7 +173,7 @@ pub(crate) fn coverage_pass(
     depth_ok
 }
 
-pub(crate) fn write_stencil(slot: &mut [u8], old: u8, op: u8, reference: u8, write_mask: u8) {
+pub(super) fn write_stencil(slot: &mut [u8], old: u8, op: u8, reference: u8, write_mask: u8) {
     let computed = match op {
         2 => 0,
         3 => reference,
@@ -188,7 +190,7 @@ pub(crate) fn write_stencil(slot: &mut [u8], old: u8, op: u8, reference: u8, wri
     }
 }
 
-pub(crate) fn cmp_mask(func: u8, new: u8, old: u8) -> bool {
+pub(super) fn cmp_mask(func: u8, new: u8, old: u8) -> bool {
     match func {
         1 => false,
         2 => new < old,
@@ -202,7 +204,7 @@ pub(crate) fn cmp_mask(func: u8, new: u8, old: u8) -> bool {
     }
 }
 
-pub(crate) fn depth_pass(
+pub(super) fn depth_pass(
     depth: Option<&mut [u8]>,
     width: u32,
     x: u32,
@@ -234,7 +236,7 @@ pub(crate) fn depth_pass(
     pass
 }
 
-pub(crate) fn depth_sample(pipe: &Pipe) -> Option<f32> {
+pub(super) fn depth_sample(pipe: &Pipe) -> Option<f32> {
     if !pipe.prim_z.is_finite() {
         return None;
     }
@@ -262,7 +264,7 @@ pub(crate) fn depth_sample(pipe: &Pipe) -> Option<f32> {
     }
 }
 
-pub(crate) fn cmp_depth(func: u8, new: f32, old: f32) -> bool {
+pub(super) fn cmp_depth(func: u8, new: f32, old: f32) -> bool {
     if !old.is_finite() {
         return func == 8;
     }
@@ -279,7 +281,7 @@ pub(crate) fn cmp_depth(func: u8, new: f32, old: f32) -> bool {
     }
 }
 
-pub(crate) fn blend_bytes(src: [u8; 4], dst: [u8; 4], pipe: &Pipe) -> [u8; 4] {
+pub(super) fn blend_bytes(src: [u8; 4], dst: [u8; 4], pipe: &Pipe) -> [u8; 4] {
     let mixed = if pipe.blend_on {
         let s = to_unit(src);
         let d = to_unit(dst);
@@ -303,7 +305,7 @@ pub(crate) fn blend_bytes(src: [u8; 4], dst: [u8; 4], pipe: &Pipe) -> [u8; 4] {
     apply_mask(mixed, dst, pipe.write_mask)
 }
 
-pub(crate) fn to_unit(px: [u8; 4]) -> [f32; 4] {
+pub(super) fn to_unit(px: [u8; 4]) -> [f32; 4] {
     [
         f32::from(px[0]) / 255.0,
         f32::from(px[1]) / 255.0,
@@ -312,7 +314,7 @@ pub(crate) fn to_unit(px: [u8; 4]) -> [f32; 4] {
     ]
 }
 
-pub(crate) fn to_byte(v: f32) -> u8 {
+pub(super) fn to_byte(v: f32) -> u8 {
     if !v.is_finite() {
         return 0;
     }
@@ -326,7 +328,7 @@ pub(crate) fn to_byte(v: f32) -> u8 {
     }
 }
 
-pub(crate) fn factor(kind: u8, ch: usize, src: [f32; 4], dst: [f32; 4], blend: [f32; 4]) -> f32 {
+pub(super) fn factor(kind: u8, ch: usize, src: [f32; 4], dst: [f32; 4], blend: [f32; 4]) -> f32 {
     let finite = |value: f32| {
         if value.is_finite() {
             value.clamp(0.0, 1.0)
@@ -351,7 +353,7 @@ pub(crate) fn factor(kind: u8, ch: usize, src: [f32; 4], dst: [f32; 4], blend: [
     }
 }
 
-pub(crate) fn fixed_scissor_allows(pipe: &Pipe, x: u32, y: u32, width: u32, height: u32) -> bool {
+pub(super) fn fixed_scissor_allows(pipe: &Pipe, x: u32, y: u32, width: u32, height: u32) -> bool {
     if !pipe.scissor_on {
         return true;
     }
@@ -362,7 +364,7 @@ pub(crate) fn fixed_scissor_allows(pipe: &Pipe, x: u32, y: u32, width: u32, heig
     (x as i32) >= left && (x as i32) < right && (y as i32) >= top && (y as i32) < bottom
 }
 
-pub(crate) fn apply_mask(src: [u8; 4], dst: [u8; 4], mask: u8) -> [u8; 4] {
+pub(super) fn apply_mask(src: [u8; 4], dst: [u8; 4], mask: u8) -> [u8; 4] {
     let mut out = dst;
     for ch in 0..4 {
         if mask & (1 << ch) != 0 {

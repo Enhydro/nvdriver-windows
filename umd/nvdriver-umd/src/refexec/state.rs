@@ -1,30 +1,31 @@
+use super::sampling::{read_f32, read_i32};
 use super::*;
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct StageBind {
-    pub(crate) on: bool,
-    pub(crate) off: u32,
-    pub(crate) len: u32,
-    pub(crate) budget: u32,
+pub(super) struct StageBind {
+    pub(super) on: bool,
+    pub(super) off: u32,
+    pub(super) len: u32,
+    pub(super) budget: u32,
 }
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct CbBind {
-    pub(crate) on: bool,
-    pub(crate) off: u32,
-    pub(crate) len: u32,
+pub(super) struct CbBind {
+    pub(super) on: bool,
+    pub(super) off: u32,
+    pub(super) len: u32,
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct SampSlot {
-    pub(crate) on: bool,
-    pub(crate) filter: u8,
-    pub(crate) address: u8,
-    pub(crate) bias: f32,
-    pub(crate) aniso: u8,
-    pub(crate) border: [u8; 4],
-    pub(crate) srgb: bool,
-    pub(crate) mips: u8,
+pub(super) struct SampSlot {
+    pub(super) on: bool,
+    pub(super) filter: u8,
+    pub(super) address: u8,
+    pub(super) bias: f32,
+    pub(super) aniso: u8,
+    pub(super) border: [u8; 4],
+    pub(super) srgb: bool,
+    pub(super) mips: u8,
 }
 
 impl Default for SampSlot {
@@ -43,47 +44,47 @@ impl Default for SampSlot {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct IbBind {
-    pub(crate) on: bool,
-    pub(crate) format: u16,
-    pub(crate) off: u32,
-    pub(crate) len: u32,
+pub(super) struct IbBind {
+    pub(super) on: bool,
+    pub(super) format: u16,
+    pub(super) off: u32,
+    pub(super) len: u32,
 }
 
-pub(crate) struct Pipe {
-    pub(crate) depth_on: bool,
-    pub(crate) depth_write: bool,
-    pub(crate) depth_func: u8,
-    pub(crate) depth_fmt: u8,
-    pub(crate) blend_on: bool,
-    pub(crate) src_factor: u8,
-    pub(crate) dst_factor: u8,
-    pub(crate) blend_op: u8,
-    pub(crate) write_mask: u8,
-    pub(crate) filter: u8,
-    pub(crate) address: u8,
-    pub(crate) textured: bool,
-    pub(crate) cull: u8,
-    pub(crate) front_ccw: bool,
-    pub(crate) prim_z: f32,
-    pub(crate) stencil_on: bool,
-    pub(crate) stencil_read: u8,
-    pub(crate) stencil_write: u8,
-    pub(crate) stencil_func: u8,
-    pub(crate) stencil_fail: u8,
-    pub(crate) stencil_zfail: u8,
-    pub(crate) stencil_pass: u8,
-    pub(crate) stencil_ref: u8,
-    pub(crate) scissor_on: bool,
-    pub(crate) sc_left: i32,
-    pub(crate) sc_top: i32,
-    pub(crate) sc_right: i32,
-    pub(crate) sc_bottom: i32,
-    pub(crate) blend_const: [f32; 4],
-    pub(crate) instance_id: u32,
-    pub(crate) depth_bias: i32,
-    pub(crate) depth_slope: f32,
-    pub(crate) depth_clamp: f32,
+pub(super) struct Pipe {
+    pub(super) depth_on: bool,
+    pub(super) depth_write: bool,
+    pub(super) depth_func: u8,
+    pub(super) depth_fmt: u8,
+    pub(super) blend_on: bool,
+    pub(super) src_factor: u8,
+    pub(super) dst_factor: u8,
+    pub(super) blend_op: u8,
+    pub(super) write_mask: u8,
+    pub(super) filter: u8,
+    pub(super) address: u8,
+    pub(super) textured: bool,
+    pub(super) cull: u8,
+    pub(super) front_ccw: bool,
+    pub(super) prim_z: f32,
+    pub(super) stencil_on: bool,
+    pub(super) stencil_read: u8,
+    pub(super) stencil_write: u8,
+    pub(super) stencil_func: u8,
+    pub(super) stencil_fail: u8,
+    pub(super) stencil_zfail: u8,
+    pub(super) stencil_pass: u8,
+    pub(super) stencil_ref: u8,
+    pub(super) scissor_on: bool,
+    pub(super) sc_left: i32,
+    pub(super) sc_top: i32,
+    pub(super) sc_right: i32,
+    pub(super) sc_bottom: i32,
+    pub(super) blend_const: [f32; 4],
+    pub(super) instance_id: u32,
+    pub(super) depth_bias: i32,
+    pub(super) depth_slope: f32,
+    pub(super) depth_clamp: f32,
 }
 
 impl Default for Pipe {
@@ -127,7 +128,7 @@ impl Default for Pipe {
 }
 
 impl Pipe {
-    pub(crate) fn set_depth(&mut self, payload: &[u8]) -> Result<(), ExecError> {
+    pub(super) fn set_depth(&mut self, payload: &[u8]) -> Result<(), ExecError> {
         if payload.len() != 4 {
             return Err(ExecError::Stream(StreamError::Corrupt));
         }
@@ -143,7 +144,7 @@ impl Pipe {
         Ok(())
     }
 
-    pub(crate) fn set_blend(&mut self, payload: &[u8]) -> Result<(), ExecError> {
+    pub(super) fn set_blend(&mut self, payload: &[u8]) -> Result<(), ExecError> {
         if payload.len() != 8 {
             return Err(ExecError::Stream(StreamError::Corrupt));
         }
@@ -162,7 +163,7 @@ impl Pipe {
         Ok(())
     }
 
-    pub(crate) fn set_texture(&mut self, payload: &[u8]) -> Result<(), ExecError> {
+    pub(super) fn set_texture(&mut self, payload: &[u8]) -> Result<(), ExecError> {
         if payload.len() != 8 || payload[0] > 1 || payload[1] > 2 {
             return Err(ExecError::Stream(StreamError::Corrupt));
         }
@@ -172,7 +173,7 @@ impl Pipe {
         Ok(())
     }
 
-    pub(crate) fn set_cull(&mut self, payload: &[u8]) -> Result<(), ExecError> {
+    pub(super) fn set_cull(&mut self, payload: &[u8]) -> Result<(), ExecError> {
         if payload.len() != 4 || payload[0] > 2 {
             return Err(ExecError::Stream(StreamError::Corrupt));
         }
@@ -181,7 +182,7 @@ impl Pipe {
         Ok(())
     }
 
-    pub(crate) fn set_depth_value(&mut self, payload: &[u8]) -> Result<(), ExecError> {
+    pub(super) fn set_depth_value(&mut self, payload: &[u8]) -> Result<(), ExecError> {
         if payload.len() != 8 {
             return Err(ExecError::Stream(StreamError::Corrupt));
         }
@@ -189,7 +190,7 @@ impl Pipe {
         Ok(())
     }
 
-    pub(crate) fn set_depth_bias(&mut self, payload: &[u8]) -> Result<(), ExecError> {
+    pub(super) fn set_depth_bias(&mut self, payload: &[u8]) -> Result<(), ExecError> {
         if payload.len() != 12 {
             return Err(ExecError::Stream(StreamError::Corrupt));
         }
@@ -204,7 +205,7 @@ impl Pipe {
         Ok(())
     }
 
-    pub(crate) fn set_stencil(&mut self, payload: &[u8]) -> Result<(), ExecError> {
+    pub(super) fn set_stencil(&mut self, payload: &[u8]) -> Result<(), ExecError> {
         if payload.len() != 8
             || payload[0] > 1
             || !(1..=8).contains(&payload[3])
@@ -225,7 +226,7 @@ impl Pipe {
         Ok(())
     }
 
-    pub(crate) fn set_scissor_rect(&mut self, payload: &[u8]) -> Result<(), ExecError> {
+    pub(super) fn set_scissor_rect(&mut self, payload: &[u8]) -> Result<(), ExecError> {
         if payload.len() != 20 || payload[0] > 1 {
             return Err(ExecError::Stream(StreamError::Corrupt));
         }
@@ -237,7 +238,7 @@ impl Pipe {
         Ok(())
     }
 
-    pub(crate) fn set_blend_const(&mut self, payload: &[u8]) -> Result<(), ExecError> {
+    pub(super) fn set_blend_const(&mut self, payload: &[u8]) -> Result<(), ExecError> {
         if payload.len() != 16 {
             return Err(ExecError::Stream(StreamError::Corrupt));
         }
@@ -251,6 +252,6 @@ impl Pipe {
     }
 }
 
-pub(crate) const VARYINGS: usize = 8;
+pub(super) const VARYINGS: usize = 8;
 
-pub(crate) type PsColor = ([u8; 4], [[u8; 4]; 3]);
+pub(super) type PsColor = ([u8; 4], [[u8; 4]; 3]);

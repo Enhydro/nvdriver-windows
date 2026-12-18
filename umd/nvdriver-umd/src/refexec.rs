@@ -32,17 +32,16 @@ mod surface_ops;
 pub use error::ExecError;
 pub use executor::{checksum, execute, execute_scene, execute_shaders, ShaderMem};
 
-pub(crate) use blend_depth::*;
-pub(crate) use draw::*;
-pub(crate) use raster::*;
-pub(crate) use resources::*;
-pub(crate) use sampling::*;
-pub(crate) use shader::*;
-pub(crate) use state::*;
-pub(crate) use surface_ops::*;
+#[allow(unused_imports)]
+pub(crate) use sampling::texture_lod;
+pub(crate) use sampling::{fetch, sample, sample_ref, SampleQuery};
 
 #[cfg(test)]
 mod tests {
+    use super::blend_depth::blend_bytes;
+    use super::raster::{covered, fill_triangle, Paint, Vert};
+    use super::resources::cb_views;
+    use super::state::{CbBind, Pipe};
     use super::*;
     use crate::cmdstream::{replay_limited, CmdStream, StreamError, VERSION_V2};
     use crate::surface::bind;
