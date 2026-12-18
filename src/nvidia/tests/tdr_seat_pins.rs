@@ -19,8 +19,10 @@ fn squash(s: &str) -> String {
 fn segment(needle: &str) -> &'static str {
     let start = dxgk_rs().find(needle).expect("seat missing");
     let rest = &dxgk_rs()[start..];
-    let end = rest[1..]
-        .find("\nunsafe extern")
+    let end = ["\nunsafe extern", "\npub(in crate::dxgk) unsafe extern"]
+        .iter()
+        .filter_map(|delim| rest[1..].find(delim))
+        .min()
         .map(|e| e + 1)
         .unwrap_or(rest.len());
     &rest[..end]

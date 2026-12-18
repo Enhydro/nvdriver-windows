@@ -15,12 +15,6 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_calibrate_gpu_clock",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_commit_vid_pn",
       "kind": "missing_irql_doc"
     },
@@ -141,12 +135,6 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_notify_surprise_removal",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_patch",
       "kind": "missing_irql_doc"
     },
@@ -207,12 +195,6 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_set_power_state",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_set_root_page_table",
       "kind": "missing_irql_doc"
     },
@@ -249,18 +231,6 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_start_device",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_stop_device_and_release_post_display_ownership",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_submit_command",
       "kind": "missing_irql_doc"
     },
@@ -274,12 +244,6 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_submit_command_virtual",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_system_display_enable",
       "kind": "missing_irql_doc"
     },
     {
@@ -400,6 +364,36 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk/kmdod.rs",
       "handler": "kmdod_set_pointer_shape",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/lifecycle.rs",
+      "handler": "dxgk_ddi_calibrate_gpu_clock",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/lifecycle.rs",
+      "handler": "dxgk_ddi_notify_surprise_removal",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/lifecycle.rs",
+      "handler": "dxgk_ddi_set_power_state",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/lifecycle.rs",
+      "handler": "dxgk_ddi_start_device",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/lifecycle.rs",
+      "handler": "dxgk_ddi_stop_device_and_release_post_display_ownership",
       "kind": "missing_irql_doc"
     },
     {

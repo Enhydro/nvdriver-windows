@@ -31,6 +31,7 @@ from audit_gate6_packet import (  # noqa: E402
     main,
     validate_packet,
 )
+from source_pin_registry import read_logical_source  # noqa: E402
 
 SHA = "a" * 64
 
@@ -781,6 +782,8 @@ class KlogCounterSourceTests(unittest.TestCase):
 
     @staticmethod
     def _source(rel: str) -> str:
+        if rel == "dxgk.rs":
+            return read_logical_source(ROOT, "kernel-wddm/src/dxgk.rs")
         return (KERNEL / rel).read_text(encoding="utf-8")
 
     @staticmethod

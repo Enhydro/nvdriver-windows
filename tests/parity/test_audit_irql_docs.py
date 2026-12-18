@@ -207,7 +207,10 @@ class RealRepoTests(unittest.TestCase):
         # IRQL docs (irql_baseline shrink by 2).
         # Floor lowered 74 -> 73 on ESC+IMPL-2 composition: the IMPL-2
         # hw-queue signal fix documented one more seat (union shrink by 1).
-        self.assertGreaterEqual(report["totals"]["gaps"], 73)
+        # Floor lowered 73 -> 72 in REFACTOR-1 lifecycle extraction:
+        # dxgk_ddi_system_display_enable docs explicit IRQL; empty/short
+        # lifecycle handlers got explicit comments so re-key stayed shrink.
+        self.assertGreaterEqual(report["totals"]["gaps"], 72)
         self.assertGreaterEqual(report["totals"]["files_scanned"], 18)
 
 

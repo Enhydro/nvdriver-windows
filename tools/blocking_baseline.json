@@ -43,20 +43,6 @@
       "via": "dxgk_ddi_set_target_content_type"
     },
     {
-      "detail": "KeDelayExecutionThread 250000us",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_start_device",
-      "kind": "large_delay",
-      "via": "dxgk_ddi_start_device"
-    },
-    {
-      "detail": "KeWaitForSingleObject timeout 5000000us",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_start_device",
-      "kind": "large_delay",
-      "via": "try_function_level_reset"
-    },
-    {
       "detail": "handler returns SUCCESS with no substantive calls",
       "file": "kernel-wddm/src/dxgk/kmdod.rs",
       "handler": "kmdod_noop_success",
@@ -83,6 +69,20 @@
       "handler": "timer_dpc",
       "kind": "unbounded_loop",
       "via": "tick_vblank"
+    },
+    {
+      "detail": "KeDelayExecutionThread 250000us",
+      "file": "kernel-wddm/src/dxgk/lifecycle.rs",
+      "handler": "dxgk_ddi_start_device",
+      "kind": "large_delay",
+      "via": "dxgk_ddi_start_device"
+    },
+    {
+      "detail": "KeWaitForSingleObject timeout 5000000us",
+      "file": "kernel-wddm/src/dxgk/lifecycle.rs",
+      "handler": "dxgk_ddi_start_device",
+      "kind": "large_delay",
+      "via": "try_function_level_reset"
     },
     {
       "detail": "KeWaitForSingleObject NULL timeout",
