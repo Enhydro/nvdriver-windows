@@ -3,29 +3,32 @@
 **Status: STEP 1 PLAN ONLY — B accepted "a plan" at `d37af48c` / tree
 `25d9b899`; the `AGENTS.md` pointer was removed in `f31026a6` / tree
 `aad2afe8` (orchestrator adds pointers at landing). Official compose base is
-now `5c49ec5b` / tree `726b60bc` (Linux + full-WDDM Windows gates accepted),
-composing FIX-2, ESC-A F4/F9, IMPL-2, PS5.1 and hygiene lanes; this revision
-re-baselines the plan inventory against that base (§1.2/§4.4/§7). REFACTOR-3
-is rebasing its accepted source-pin registry (`c799db14` + docs `01fdaf04` +
-coverage-tool fix `f3af97bb`) onto `5c49ec5b` first; R4 waits for A's
-forwarded R3 tip, then rebases `wt/refactor4-umd-tests` (plan `ae9753d3`)
-onto that tip before any code moves. The registry wiring for `gate5_review`
-and 16 pin paths check out, and the two coverage-tooling defects are
-resolved by `f3af97bb`; R4 never edits the coverage tool or baseline. STEP 2
-(mechanical code moves) remains **BLOCKED** until the R3 rebase tip is
-forwarded and the branch is rebased. No code moves have been made.
+`5c49ec5b` / tree `726b60bc` (Linux + full-WDDM Windows gates accepted),
+composing FIX-2, ESC-A F4/F9, IMPL-2, PS5.1 and hygiene lanes. REFACTOR-3's
+accepted source-pin registry (`c799db14` + docs `01fdaf04` + coverage-tool
+fix `f3af97bb`) is now rebased onto `5c49ec5b` at `wt/refactor3-s2` tip
+`5f7d5ea3` / tree `b7162206`, and R4's plan commits are already rebased
+onto `5f7d5ea3` (current plan tip `857549c7` before this docs-only status
+correction). The registry wiring for `gate5_review` and 16 pin paths check
+out, and the two coverage-tooling defects are resolved by `f3af97bb`; R4
+never edits the coverage tool or baseline. **STEP 2 is NOT cleared / HOLD:**
+B has not cleared STEP 2 and no production or test-file splits may begin
+until B states the exact STEP 2 clearance. No code moves have been made.
 
 - **Official compose base:** `5c49ec5b8b3f47e7f320d38bb1bd602464818dad`
   / tree `726b60bcb474ed0cd9f7046d2b1cefcfd4eb79f7`.
 - **Plan inventory baseline:** measured at `28381753` and re-verified
   unchanged for all 21 scoped files at official base `5c49ec5b`.
+- **R3 registry rebase tip:** `5f7d5ea394b01ebe212017e2d9af2f92206e289e`
+  / tree `b716220659b6bc1a7b12f9b460b67281396a889b` on official base
+  `5c49ec5b` (registry check ok 56/43).
 - **Worktree / branch:** `/home/pepe/nvdriver-wt/refactor4-umd-tests` on
-  `wt/refactor4-umd-tests` (still plan tip `ae9753d3` until the forwarded R3
-  rebase tip is rebased onto).
+  `wt/refactor4-umd-tests`, already rebased onto `5f7d5ea3`; plan commits
+  replayed (tip `857549c7` before this docs-only status correction).
 - **Evidence:** `[A]` static inventory and structural inspection only. No
   code, tests, VM, or hardware were run for this plan. All line numbers refer
-  to `28381753` and were re-verified unchanged at `5c49ec5b`; re-measure
-  again after rebasing onto the R3 rebase tip.
+  to `28381753` and were re-verified unchanged at `5c49ec5b` (and remain
+  unchanged on `5f7d5ea3`); re-measure at STEP 2 clearance.
 
 ## 1. Scope and invariants
 
@@ -640,10 +643,10 @@ fixed locally.
 Authority: `docs/SOURCE_PIN_REGISTRY.md`, `tools/source_pin_registry.tsv`,
 `tools/source_pin_registry.py`, and `src/nvidia/tests/support/source_pins.rs`
 from REFACTOR-3's accepted commit `c799db14` / tree `f437903f`. REFACTOR-4
-must not invent a separate scheme. Official base `5c49ec5b` does not yet
-include these files; REFACTOR-3 is rebasing `c799db14` + docs `01fdaf04` +
-fix `f3af97bb` onto `5c49ec5b` first and will report a tip. They arrive when
-R4 rebases `wt/refactor4-umd-tests` onto that forwarded tip.
+must not invent a separate scheme. REFACTOR-3's rebased registry is now on
+`wt/refactor3-s2` tip `5f7d5ea3` / tree `b7162206` (base `5c49ec5b`; registry
+`c799db14` + docs `01fdaf04` + fix `f3af97bb`, check ok 56/43). R4 has
+rebased `wt/refactor4-umd-tests` onto `5f7d5ea3`.
 
 **Pre-registered R4 rows (third column empty at registry commit; R4 fills it
 per split commit in deterministic logical/include order):**
@@ -712,21 +715,22 @@ core-src split in this lane is the `vram_vaspace_model` test companion
 covered by the mismatch above. Per §4.4 there is no per-lane generated-doc
 regen; Helper 1 runs the single generator-only regeneration at landing.
 
-## 5. Mechanical STEP 2 commit sequence (not started)
+## 5. Mechanical STEP 2 commit sequence (HOLD — not cleared)
 
-Only after A forwards REFACTOR-3's rebased registry tip on official base
-`5c49ec5b` (tree `726b60bc`) and R4 rebases `wt/refactor4-umd-tests` (plan
-`ae9753d3`) onto that tip:
+**HOLD:** no production or test-file splits may start until B states the
+exact STEP 2 clearance. Preparation already complete: `wt/refactor4-umd-tests`
+plan commits are rebased onto R3's rebased registry tip `5f7d5ea3` / tree
+`b7162206` (base `5c49ec5b` / tree `726b60bc`), and the plan inventory is
+re-baselined and verified unchanged for all 21 scoped files in §1.2.
 
-1. Rebase `wt/refactor4-umd-tests` plan commits onto the forwarded R3 tip
-   (which must include registry `c799db14` + docs `01fdaf04` + fix
-   `f3af97bb` rebased onto `5c49ec5b`); do not rewrite shared branches.
-   Re-run the inventory line check against `5c49ec5b` and update execution
-   notes for any drift (no code logic edits). Confirm the rebased base
-   includes accepted R3 fixes `c799db14` (registry) and `f3af97bb`
-   (companion/fuzz coverage classification) before touching
-   `vram_vaspace_model/tests.rs` or test chunks. The plan inventory was
-   re-verified unchanged for all 21 scoped files at `5c49ec5b` in §1.2.
+When B clears STEP 2 (with A's go):
+
+1. Re-verify the worktree is on the cleared base (must include registry
+   `c799db14` + docs `01fdaf04` + fix `f3af97bb` rebased onto `5c49ec5b`)
+   and re-run the inventory line check; update execution notes for any drift
+   (no code logic edits). Confirm accepted R3 fixes `c799db14` (registry) and
+   `f3af97bb` (companion/fuzz coverage classification) before touching
+   `vram_vaspace_model/tests.rs` or test chunks.
 2. **UMD refexec production** — facade + 10 child modules; add production
    child paths to `umd/nvdriver-umd/src/refexec.rs` row in
    `tools/source_pin_registry.tsv`; run registry `--check --json`, `refexec`
@@ -837,30 +841,32 @@ composes the FIX-2 frame fix (`d5f7202f`/`67d85ffe`/`dd8a3030`), ESC-A F4/F9
 (`166daa3c`/`ee8e9c15`), IMPL-2 hwqueue (`ac8e238d`), PS5.1 validate fix
 (`6e501f59`) and Standards hygiene/licensing/docs/verification commits. The
 rows below are historical observations from `28381753` plus current rules;
-those lanes are no longer pre-STEP-2 blockers. The remaining pre-STEP-2
-coordination is: REFACTOR-3 is rebasing accepted registry `c799db14` + docs
-`01fdaf04` + fix `f3af97bb` onto `5c49ec5b` and will report a tip; R4 waits
-for A's forwarded tip, then rebases `wt/refactor4-umd-tests` (plan
-`ae9753d3`) onto it before starting §5. REFACTOR-1/2 registry portion rules
-remain for their own split lanes.
+those lanes are no longer pre-STEP-2 blockers. REFACTOR-3 has rebased the
+accepted registry (`c799db14` + docs `01fdaf04` + fix `f3af97bb`) onto
+`5c49ec5b` at `wt/refactor3-s2` tip `5f7d5ea3` / tree `b7162206` (registry
+check ok 56/43), and R4's plan commits are already rebased onto `5f7d5ea3`.
+**STEP 2 is NOT cleared:** B has not stated the exact STEP 2 clearance, so
+no production/test splits may start (§5 is on HOLD). REFACTOR-1/2 registry
+portion rules remain for their own split lanes.
 
 | Lane | Observed branch / worktree / tip | Files it touches | Overlap with REFACTOR-4 | Rule / order |
 |---|---|---|---|---|
-| **FIX-2 frame fix** | LANDED in official base `5c49ec5b`; historical worktree `wt/driverentry-stack-fix` at `28381753` (+ `wt/fix2-hvci-stack`) | KMD init/display inline-frame fixes, stack audit (`audit_kernel_stack_frames.py`) | No direct scoped file overlap. Indirect: `gate5_review.rs` reads logical sources (`kernel-wddm/src/dxgk.rs`, `vblank_chain.rs`, etc.) through `source_pins::source`; composition includes its edits | No pre-compose action left. After R3 rebase/R4 rebase, run registry `--check`, gate5_review + full tests; never weaken pins. |
+| **FIX-2 frame fix** | LANDED in official base `5c49ec5b`; historical worktree `wt/driverentry-stack-fix` at `28381753` (+ `wt/fix2-hvci-stack`) | KMD init/display inline-frame fixes, stack audit (`audit_kernel_stack_frames.py`) | No direct scoped file overlap. Indirect: `gate5_review.rs` reads logical sources (`kernel-wddm/src/dxgk.rs`, `vblank_chain.rs`, etc.) through `source_pins::source`; composition includes its edits | No pre-compose action left. R3 registry rebase and R4 plan rebase are done; once B clears STEP 2, run registry `--check`, gate5_review + full tests; never weaken pins. |
 | **ESC-A F4/F9** | LANDED in official base `5c49ec5b` (composed from tip `166daa3c`); historical worktree `/home/pepe/nvdriver-wt/esc-f4f9-composition` | `kernel-wddm/src/dxgk.rs`, `src/nvidia/src/gpu/umd_submit_valid.rs`, `wddm_state.rs`, `src/nvidia/tests/escape_security.rs` (15 tests), capture/IRQL baselines reflected in base | No direct scoped file overlap. `fuzz_coverage_closers.rs` contains `fuzz_umd_submit_valid_bytes_and_state` (calls public model); base's escape_security.rs has 15 tests | No pre-compose action left. Keep escape test changes out of our split; if a later ESC-A change touches `fuzz_models.rs`, only the `fuzz_models/fuzz_fence_fifo_hardware_gsp.rs` portion is conflicted; never hand-merge into moved chunks. |
 | **IMPL-2 hwqueue honest** | LANDED in official base `5c49ec5b` (composed from `ac8e238d`); historical worktree `wt/impl2-hwq-2838` | `kernel-wddm/src/dxgk.rs`, `src/nvidia/src/gpu/hw_queue_model.rs`, `hw_queue_model/ddi_signal.rs` + 3 tests, `wddm_state.rs`, new `src/nvidia/tests/fuzz_hw_queue_ddi.rs` (2 tests), `irql_baseline.json`, existing `fuzz_hw_queue_ddi` registration in `tools/run_fuzz_suite.sh` | No direct scoped file overlap. `fuzz_models.rs` has `fuzz_hw_queue_hostile_sequences` in `fuzz_models/fuzz_mst_nvml_hw_queue.rs`; new test file `fuzz_hw_queue_ddi.rs` is a base-registered top-level fuzz suite outside this lane | No pre-compose action left. Do not absorb `fuzz_hw_queue_ddi.rs` or edit its runner registration; existing base generated docs already reflect its rows. |
 | **PS5.1 validate fix** | LANDED in official base `5c49ec5b` (composed from `6e501f59`) | `tools/build_sys.ps1`, `tools/validate_all.ps1` | None in source scope; validation gate tooling | No pre-compose action left; use the composed scripts for gates. |
 | **REFACTOR-1 dxgk** | `wt/refactor1-dxgk` at `28381753` (clean, plan-only thread) | `kernel-wddm/src/dxgk.rs` + handler splits; fills `kernel-wddm/src/dxgk.rs` row portions in accepted registry using REFACTOR-3's API | No direct file overlap. `gate5_review` reads logical `kernel-wddm/src/dxgk.rs` through `source_pins::source`, so when REFACTOR-1 splits `dxgk.rs` its portions must be added to that pre-registered row (in logical order) and `source_pin_registry.py --check` must pass before refactor tests move; no separate pin scheme | Plan/execute REFACTOR-1 independently; add its `dxgk.rs` portions to the registry row in the move commit (do not make REFACTOR-4 search child files). Verify `gate5_review` needles unchanged; REFACTOR-4 does not alter pins or assertions. |
 | **REFACTOR-2 kmd splits** | `wt/refactor2-kmd` at `28381753` (clean) | `hw_exec.rs`, `gsp_session.rs`, `gsp_session/ampere.rs`, `admin.rs`, `vblank_chain.rs`; each is pre-registered in `tools/source_pin_registry.tsv` (plus `gsp_session/ampere_s2_*` and `permit_io.rs` pins) | No direct file overlap. `gate5_review` reads logical sources for `ampere.rs`, `vblank_chain.rs`, `gsp_session.rs`, `ampere_s2_steps.rs`, `ampere_s2_teardown.rs`, `ampere_s2_dispatch.rs`, `permit_io.rs`; REFACTOR-2 must append its portion paths to each pre-registered row | Compose REFACTOR-2 after adding its portions to the registry rows and running `--check`; re-run `gate5_review` plus `test_s2_*` parity pins. No separate scheme; no facade-text pin workaround. |
-| **REFACTOR-3 core/ABI splits + registry** | `wt/refactor3-core` accepted tooling tip `f3af97bb` / tree `df21348027c94431865eaebaee694ff91a559820` on old base `28381753`; being rebased onto official base `5c49ec5b` (registry `c799db14` + docs `01fdaf04` + fix `f3af97bb`); A will forward new tip | 9 production core/ABI files; owns `tools/source_pin_registry.tsv`, `tools/source_pin_registry.py`, `docs/SOURCE_PIN_REGISTRY.md`, `src/nvidia/tests/support/source_pins.rs`; audit tools wired to registry; R3 does not edit `gate5_review.rs` | No direct scoped file overlap; REFACTOR-4 owns `gate5_review.rs` wiring (B confirmed it and the 16 pin paths check out) and the six pre-registered R4 rows. Indirect: shared generated docs, docs pointers, and coverage classification fixed by `f3af97bb`. | **WAIT for A-forwarded R3 rebased tip on `5c49ec5b`, then rebase `wt/refactor4-umd-tests` onto it before STARTING §5.** R4 wires `gate5_review.rs` via `#[path = "support/source_pins.rs"] mod source_pins;` + `source_pins::source("...")` (no separate scheme), adds R4 portion paths per split commit, runs `--check`. R4 does not edit coverage tools/baselines. R3 must not edit R4 test monoliths. No per-lane generated-doc regen; Helper 1 does one at landing. |
+| **REFACTOR-3 core/ABI splits + registry** | `wt/refactor3-s2` rebased registry tip `5f7d5ea3` / tree `b716220659b6bc1a7b12f9b460b67281396a889b` on official base `5c49ec5b` (same accepted content as `wt/refactor3-core` `f3af97bb` / tree `df213480`; registry `c799db14` + docs `01fdaf04` + fix `f3af97bb`; registry check ok 56/43). R4 plan commits already rebased onto `5f7d5ea3`. | 9 production core/ABI files; owns `tools/source_pin_registry.tsv`, `tools/source_pin_registry.py`, `docs/SOURCE_PIN_REGISTRY.md`, `src/nvidia/tests/support/source_pins.rs`; audit tools wired to registry; R3 does not edit `gate5_review.rs` | No direct scoped file overlap; REFACTOR-4 owns `gate5_review.rs` wiring (B confirmed it and the 16 pin paths check out) and the six pre-registered R4 rows. Indirect: shared generated docs, docs pointers, and coverage classification fixed by `f3af97bb`. | R3 rebase and R4 plan rebase are complete; **HOLD STEP 2 until B states the exact STEP 2 clearance.** Then R4 wires `gate5_review.rs` via `#[path = "support/source_pins.rs"] mod source_pins;` + `source_pins::source("...")` (no separate scheme), adds R4 portion paths per split commit, runs `--check`. R4 does not edit coverage tools/baselines. R3 must not edit R4 test monoliths. No per-lane generated-doc regen; Helper 1 does one at landing. |
 | **Standards code hygiene** (concurrent helper) | LANDED in official base `5c49ec5b` (composed from `c5f00943`) | Comments/private names in KMD/core display files, licensing/docs commits | No scoped test/UMD/CPL file changed; no public renames | No pre-compose action left; facade re-exports unaffected. |
 
 General conflict rules:
 
 1. Never resolve a conflict by editing moved test logic or generated docs by
    hand. FIX-2, ESC-A, IMPL-2, PS5.1 and Standards hygiene are composed in
-   official base `5c49ec5b`; wait for the R3 registry rebase tip on that base,
-   then rebase this plan and re-run the mechanical split on the composed base.
+   official base `5c49ec5b`; R3's registry rebase tip `5f7d5ea3` is rebased
+   into this plan branch. **HOLD all production/test splits until B states
+   the exact STEP 2 clearance**, then re-verify the base and execute §5.
 2. Per the B/A ruling, REFACTOR-3 owns the shared `include_str` pin registry
    and API; it is accepted at `c799db14` / tree `f437903f`. REFACTOR-4 wires
    `gate5_review` and registers its own split portions via that API (no
@@ -892,14 +898,15 @@ General conflict rules:
   (b) registered test portions inherit the facade fuzz/differential
   classification independent of chunk stem. The compose base must include
   `f3af97bb`; R4 never edits the coverage tool or baseline.
-- **OPEN (awaiting R3 rebase tip):** official base is
+- **HOLD — STEP 2 NOT CLEARED:** official base is
   `5c49ec5b8b3f47e7f320d38bb1bd602464818dad` / tree
-  `726b60bcb474ed0cd9f7046d2b1cefcfd4eb79f7`; R4 has re-baselined this plan
-  inventory against it (§1.2) and now waits for A to forward REFACTOR-3's
-  rebased registry tip on `5c49ec5b`, then rebases
-  `wt/refactor4-umd-tests` onto that tip before STEP 2. The 400-line CPL
-  scope and `include!` mechanism were accepted by B (CPL >=400 stays in
-  scope).
+  `726b60bcb474ed0cd9f7046d2b1cefcfd4eb79f7`; R3's rebased registry tip is
+  `5f7d5ea394b01ebe212017e2d9af2f92206e289e` / tree
+  `b716220659b6bc1a7b12f9b460b67281396a889b` and R4's plan commits are
+  already rebased onto it. R4 has re-baselined the plan inventory against
+  `5c49ec5b` (§1.2) and must make NO production/test-file splits until B
+  states the exact STEP 2 clearance. The 400-line CPL scope and `include!`
+  mechanism were accepted by B (CPL >=400 stays in scope).
 - **Formatting caveat:** `cargo fmt --check` does not inspect `include!`
   chunks; direct `rustfmt --check` over the chunk list is mandatory at every
   commit that touches test chunks. Heavy commands use
