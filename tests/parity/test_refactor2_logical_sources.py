@@ -37,20 +37,43 @@ def write_registry(root: Path, rows: list[str]) -> None:
 
 
 class RealRepoIdentityTests(unittest.TestCase):
-    def test_r2_logical_sources_equal_files_with_empty_portions(self):
+    def test_r2_logical_sources_equal_files_and_admin_split_row(self):
         registry = load_registry(ROOT)
+        admin_portions = (
+            "kernel-wddm/src/admin.rs",
+            "kernel-wddm/src/admin/state.rs",
+            "kernel-wddm/src/admin/device_lifecycle.rs",
+            "kernel-wddm/src/admin/irp.rs",
+            "kernel-wddm/src/admin/device_control.rs",
+            "kernel-wddm/src/admin/nvos54.rs",
+        )
         for rel in sorted(R2_LOGICAL_SOURCES):
             with self.subTest(rel=rel):
-                self.assertEqual(
-                    registry.paths_for(rel),
-                    (rel,),
-                    "REFACTOR-2 portion column must stay empty in this tooling batch",
-                )
-                self.assertEqual(
-                    registry.read_logical_source(ROOT, rel),
-                    (ROOT / rel).read_text(encoding="utf-8"),
-                    "logical source must equal the file while portions are empty",
-                )
+                if rel == "kernel-wddm/src/admin.rs":
+                    self.assertEqual(registry.paths_for(rel), admin_portions)
+                    parts = [
+                        (ROOT / part).read_text(encoding="utf-8")
+                        for part in admin_portions
+                    ]
+                    joined = "".join(
+                        part if idx == 0 or parts[idx - 1].endswith("\n")
+                        else "\n" + part
+                        for idx, part in enumerate(parts)
+                    )
+                    self.assertEqual(
+                        registry.read_logical_source(ROOT, rel), joined
+                    )
+                else:
+                    self.assertEqual(
+                        registry.paths_for(rel),
+                        (rel,),
+                        "unsplit REFACTOR-2 portion columns must stay empty",
+                    )
+                    self.assertEqual(
+                        registry.read_logical_source(ROOT, rel),
+                        (ROOT / rel).read_text(encoding="utf-8"),
+                        "logical source must equal the file while portions are empty",
+                    )
 
 
 class HelperRedGreenTests(unittest.TestCase):

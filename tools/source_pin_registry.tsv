@@ -4,7 +4,7 @@
 # Empty/missing third column means the logical source is the single facade file.
 # When splitting a facade, add its production portions here; never edit pin needles.
 docs/MST_TOPOLOGY_MODEL.md	docs/MST_TOPOLOGY_MODEL.md
-kernel-wddm/src/admin.rs	kernel-wddm/src/admin.rs
+kernel-wddm/src/admin.rs	kernel-wddm/src/admin.rs	kernel-wddm/src/admin/state.rs,kernel-wddm/src/admin/device_lifecycle.rs,kernel-wddm/src/admin/irp.rs,kernel-wddm/src/admin/device_control.rs,kernel-wddm/src/admin/nvos54.rs
 kernel-wddm/src/display_state.rs	kernel-wddm/src/display_state.rs
 kernel-wddm/src/dxgk.rs	kernel-wddm/src/dxgk.rs	kernel-wddm/src/dxgk/abi.rs,kernel-wddm/src/dxgk/context.rs,kernel-wddm/src/dxgk/init.rs,kernel-wddm/src/dxgk/escape.rs,kernel-wddm/src/dxgk/interrupt.rs,kernel-wddm/src/dxgk/adapter_info.rs,kernel-wddm/src/dxgk/lifecycle.rs,kernel-wddm/src/dxgk/display.rs,kernel-wddm/src/dxgk/allocation.rs,kernel-wddm/src/dxgk/paging.rs,kernel-wddm/src/dxgk/scheduling.rs,kernel-wddm/src/dxgk/vidpn.rs
 kernel-wddm/src/dxgk/display_hooks.rs	kernel-wddm/src/dxgk/display_hooks.rs
