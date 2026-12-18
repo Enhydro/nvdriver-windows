@@ -1,12 +1,16 @@
 # REFACTOR-4 split plan: UMD, CPL, and oversized test files
 
 **Status: STEP 1 PLAN ONLY — B accepted "a plan" at `d37af48c` / tree
-`25d9b899`; this revision removes the `AGENTS.md` pointer line per B/A ruling
-(orchestrator adds pointers at landing). STEP 2 (mechanical code moves) is
-BLOCKED until the in-flight FIX-2 frame fix, ESC-A F4/F9, IMPL-2, and PS5.1
-lanes are composed into the new landing base, and until REFACTOR-3's shared
-`include_str` pin registry is accepted and wired into this lane's
-`gate5_review` pin handling (no separate scheme).
+`25d9b899`; the `AGENTS.md` pointer was removed in `f31026a6` / tree
+`aad2afe8` (orchestrator adds pointers at landing) and B recorded that tip as
+current. REFACTOR-3's shared source-pin registry is now accepted at
+`c799db14` / tree `f437903f` (`docs/SOURCE_PIN_REGISTRY.md`); this revision
+records the required registry wiring for `gate5_review.rs` and two host-side
+compatibility mismatches found against the accepted tooling (see §4.5).
+STEP 2 (mechanical code moves) remains **BLOCKED** until the in-flight FIX-2
+frame fix, ESC-A F4/F9, IMPL-2, hygiene lanes and the accepted registry are
+composed into the new landing base and A sends its SHA. No code moves have
+been made.
 
 - **Base:** `28381753` (`composition: generator regen after FLIP-5 merge [V]`).
 - **Worktree / branch:** `/home/pepe/nvdriver-wt/refactor4-umd-tests` on
@@ -26,8 +30,8 @@ The lane owns:
    lines** at the base revision (`json.rs` through `gui.rs`, including test
    monoliths and one large submodule, `gui/win32/proc.rs`). Four files in
    the 400–499 line band are included because they are still single-owner
-   monoliths; if B wants a stricter threshold they can be dropped from STEP 2
-   without changing the rest of the plan.
+   monoliths. B confirmed that CPL files at or above 400 lines stay in
+   scope.
 2. `umd/nvdriver-umd/src/refexec.rs` (5,094 lines, production + 19 unit
    tests).
 3. `umd/nvdriver-umd/tests/fuzz_cmdstream.rs` (1,728 lines, 15 tests).
@@ -141,8 +145,8 @@ monoliths use textual inclusion in the original root module:
 
 ```rust
 //! Original suite docs + imports/helpers (root remains small).
-include!("fuzz_models/core_models.rs");
-include!("fuzz_models/evo_bringup.rs");
+include!("fuzz_models/fuzz_core_models.rs");
+include!("fuzz_models/fuzz_evo_bringup.rs");
 ```
 
 - `include!` resolves relative to the including file's directory. All chunks
@@ -228,55 +232,83 @@ All shared imports/PRNG live in the first chunk and remain file-module items
 for the later chunks. 66 tests, 0 ignored, test target name `fuzz_models`
 unchanged.
 
+Chunk names carry the `fuzz_` prefix so `audit_test_coverage_matrix.py`'s
+`_is_fuzz_suite(path)` path-stem check still marks every chunk as fuzz/diff
+when `src/nvidia/tests/**` is scanned recursively (§4.2).
+
 | New file | Source lines | Tests |
 |---|---:|---:|
-| `fuzz_models/core_models.rs` | 11–870 | 9 (`hw_gate_truth_table_exhaustive`, vidpn, child discovery, hotplug/EDID, gamma/CSC, presenter, vidmm, gmmu builder, dp-link training) |
-| `fuzz_models/evo_bringup.rs` | 871–1308 | 3 (evo_bringup happy/fault/stalled) |
-| `fuzz_models/channel_power_engine_telemetry.rs` | 1309–1946 | 4 (channel_alloc, power_lifecycle, engine_push, telemetry decoders) |
-| `fuzz_models/display_audio_sim.rs` | 1947–2636 | 4 (MPO, HDMI audio, `encode_eld_zero_channels_returns_err`, SimGpu hostile) |
-| `fuzz_models/pre_gsp_video.rs` | 2637–3030 | 2 (pre_gsp_exec, video_engine) |
-| `fuzz_models/mst_nvml_hw_queue.rs` | 3031–3889 | 4 (MST sideband, MST VCPI/routing, NVML policy, hw_queue; includes `ChooseIndexExt` helper) |
-| `fuzz_models/vram_bar_cursor.rs` | 3890–4775 | 3 (vram_vaspace, bar_engine_init, color_cursor) |
-| `fuzz_models/first_workload_irq.rs` | 4776–5303 | 7 (first_workload helpers + 5 tests, irq_demux classify/head timing) |
-| `fuzz_models/dma_sg_iommu.rs` | 5304–5565 | 2 (dma_sg_iommu hostile, zero/zero mask probe) |
-| `fuzz_models/panel_edp_psr.rs` | 5566–6005 | 1 (panel_edp_psr) |
-| `fuzz_models/fence_fifo_hardware_gsp.rs` | 6006–6585 | 5 (fence_tracker, fifo encoders, hardware admission, gsp_pointer_controls, gmmu_v3) |
-| `fuzz_models/modeset_vblank_evo_aux.rs` | 6586–7337 | 4 (first_modeset, vblank_notify, evo_channel, aux_train) |
-| `fuzz_models/nop_kick_sink_eval.rs` | 7338–7537 | 2 (nop_kick handoff, sink_eval) |
-| `fuzz_models/scanout_plan_ctxdma.rs` | 7538–8038 | 2 (scanout_plan, evo_ctxdma RAMHT carve/lifecycle) |
-| `fuzz_models/evo_differential_dp_sink.rs` | 8039–8410 | 3 (evo_ctxdma encoders, scanout_iso_join, sim_dp_sink_aux) |
-| `fuzz_models/hw_gate_hardening.rs` | 8411–8733 | 3 (hw_gate hardcoded deny, evo_gate token/action, gate5 budget/handle) |
-| `fuzz_models/gate5_gate6_differential.rs` | 8734–9275 | 3 (journal decode, dp_stream watermark, intr_table_probe) |
-| `fuzz_models/present_blit.rs` | 9276–9571 | 1 (present_blit oracle) |
-| `fuzz_models/gate6_tdr_pcie_thermal.rs` | 9572–10015 | 4 (gate6 multi-surface, TDR clamp, PCIe ASPM/AER, thermal report) |
+| `fuzz_models/fuzz_core_models.rs` | 11–870 | 9 (`hw_gate_truth_table_exhaustive`, vidpn, child discovery, hotplug/EDID, gamma/CSC, presenter, vidmm, gmmu builder, dp-link training) |
+| `fuzz_models/fuzz_evo_bringup.rs` | 871–1308 | 3 (evo_bringup happy/fault/stalled) |
+| `fuzz_models/fuzz_channel_power_engine_telemetry.rs` | 1309–1946 | 4 (channel_alloc, power_lifecycle, engine_push, telemetry decoders) |
+| `fuzz_models/fuzz_display_audio_sim.rs` | 1947–2636 | 4 (MPO, HDMI audio, `encode_eld_zero_channels_returns_err`, SimGpu hostile) |
+| `fuzz_models/fuzz_pre_gsp_video.rs` | 2637–3030 | 2 (pre_gsp_exec, video_engine) |
+| `fuzz_models/fuzz_mst_nvml_hw_queue.rs` | 3031–3889 | 4 (MST sideband, MST VCPI/routing, NVML policy, hw_queue; includes `ChooseIndexExt` helper) |
+| `fuzz_models/fuzz_vram_bar_cursor.rs` | 3890–4775 | 3 (vram_vaspace, bar_engine_init, color_cursor) |
+| `fuzz_models/fuzz_first_workload_irq.rs` | 4776–5303 | 7 (first_workload helpers + 5 tests, irq_demux classify/head timing) |
+| `fuzz_models/fuzz_dma_sg_iommu.rs` | 5304–5565 | 2 (dma_sg_iommu hostile, zero/zero mask probe) |
+| `fuzz_models/fuzz_panel_edp_psr.rs` | 5566–6005 | 1 (panel_edp_psr) |
+| `fuzz_models/fuzz_fence_fifo_hardware_gsp.rs` | 6006–6585 | 5 (fence_tracker, fifo encoders, hardware admission, gsp_pointer_controls, gmmu_v3) |
+| `fuzz_models/fuzz_modeset_vblank_evo_aux.rs` | 6586–7337 | 4 (first_modeset, vblank_notify, evo_channel, aux_train) |
+| `fuzz_models/fuzz_nop_kick_sink_eval.rs` | 7338–7537 | 2 (nop_kick handoff, sink_eval) |
+| `fuzz_models/fuzz_scanout_plan_ctxdma.rs` | 7538–8038 | 2 (scanout_plan, evo_ctxdma RAMHT carve/lifecycle) |
+| `fuzz_models/fuzz_evo_differential_dp_sink.rs` | 8039–8410 | 3 (evo_ctxdma encoders, scanout_iso_join, sim_dp_sink_aux) |
+| `fuzz_models/fuzz_hw_gate_hardening.rs` | 8411–8733 | 3 (hw_gate hardcoded deny, evo_gate token/action, gate5 budget/handle) |
+| `fuzz_models/fuzz_gate5_gate6_differential.rs` | 8734–9275 | 3 (journal decode, dp_stream watermark, intr_table_probe) |
+| `fuzz_models/fuzz_present_blit.rs` | 9276–9571 | 1 (present_blit oracle) |
+| `fuzz_models/fuzz_gate6_tdr_pcie_thermal.rs` | 9572–10015 | 4 (gate6 multi-surface, TDR clamp, PCIe ASPM/AER, thermal report) |
 
 ### 3.4 `src/nvidia/tests/fuzz_coverage_closers.rs` -> root + `fuzz_coverage_closers/`
 
 Root keeps lines 1–7 docs + includes `common.rs` and six chunks. `common.rs`
 holds lines 8–117 (imports, `XorShift`, `FakeMmio`). 32 tests, 0 ignored.
 
+Chunk names carry the `fuzz_` prefix for the same `_is_fuzz_suite` stem
+reason as §3.3.
+
 | New file | Source lines | Tests |
 |---|---:|---:|
-| `fuzz_coverage_closers/common.rs` | 8–117 | — (shared helpers) |
-| `fuzz_coverage_closers/dp_gmmu_umd.rs` | 118–707 | 4 (dp_train_sequence, gmmu_v1 codec/builder, umd_submit_valid) |
-| `fuzz_coverage_closers/display_controllers_misc.rs` | 708–1393 | 8 (HDCP, VRR gsync, fan cooler, Ada tensor unlock, evo_window, gsp_split_turing, nvlink, ofa_nvjpg) |
-| `fuzz_coverage_closers/watchdog_sync_gsp.rs` | 1394–1948 | 5 (rc_watchdog, rtd3_pm, sync_timeline, video_falcon, gsp_live) |
-| `fuzz_coverage_closers/ga10x_boot.rs` | 1949–2734 | 5 (gfw, falcon_ctl, hs_falcon, boot, wpr_meta) |
-| `fuzz_coverage_closers/pre_gsp_wddm_state.rs` | 2735–3204 | 3 (pre_gsp falcon/mc, acr/pmu, wddm_state) |
-| `fuzz_coverage_closers/modeset_fence_vblank.rs` | 3205–3908 | 3 (first_modeset_model, fence_tracker differential, vblank_notify shadow) |
-| `fuzz_coverage_closers/scanout_gate5.rs` | 3909–4505 | 4 (scanout_backing, scanout_iso_join, intr_table_probe replies, vblank_proven_ts) |
+| `fuzz_coverage_closers/common.rs` | 8–117 | — (shared helpers; no module-name-only fuzz coverage lives here) |
+| `fuzz_coverage_closers/fuzz_dp_gmmu_umd.rs` | 118–707 | 4 (dp_train_sequence, gmmu_v1 codec/builder, umd_submit_valid) |
+| `fuzz_coverage_closers/fuzz_display_controllers_misc.rs` | 708–1393 | 8 (HDCP, VRR gsync, fan cooler, Ada tensor unlock, evo_window, gsp_split_turing, nvlink, ofa_nvjpg) |
+| `fuzz_coverage_closers/fuzz_watchdog_sync_gsp.rs` | 1394–1948 | 5 (rc_watchdog, rtd3_pm, sync_timeline, video_falcon, gsp_live) |
+| `fuzz_coverage_closers/fuzz_ga10x_boot.rs` | 1949–2734 | 5 (gfw, falcon_ctl, hs_falcon, boot, wpr_meta) |
+| `fuzz_coverage_closers/fuzz_pre_gsp_wddm_state.rs` | 2735–3204 | 3 (pre_gsp falcon/mc, acr/pmu, wddm_state) |
+| `fuzz_coverage_closers/fuzz_modeset_fence_vblank.rs` | 3205–3908 | 3 (first_modeset_model, fence_tracker differential, vblank_notify shadow) |
+| `fuzz_coverage_closers/fuzz_scanout_gate5.rs` | 3909–4505 | 4 (scanout_backing, scanout_iso_join, intr_table_probe replies, vblank_proven_ts) |
 
 ### 3.5 `src/nvidia/tests/gate5_review.rs` -> root + `gate5_review/`
 
-Root keeps docs (lines 1–13) and includes `support.rs` (lines 15–160:
-imports, `include_str!` constants, `method_of`/`count_of`/`methods`/
-`value_of`/`rehearsal_words`/`timing_1080p60`/`ampere_core`/
-`source_fn_body`/`trace_actions`). 42 tests, 4 `#[ignore]`, all names and
-ignore reasons preserved.
+Root keeps docs (lines 1–13), declares the shared pin helper module exactly
+as required by the accepted registry:
+
+```rust
+#[path = "support/source_pins.rs"]
+mod source_pins;
+```
+
+and includes `gate5_review/support.rs` (lines 15–160: imports,
+`method_of`/`count_of`/`methods`/`value_of`/`rehearsal_words`/`timing_1080p60`/
+`ampere_core`/`source_fn_body`/`trace_actions`, plus the converted pin
+accessors below). `gate5_review/support.rs` is **not** the shared helper
+module; the shared `src/nvidia/tests/support/source_pins.rs` stays untouched.
+42 tests, 4 `#[ignore]`, all names and ignore reasons preserved.
+
+**Source-pin conversion (registry `c799db14` / tree `f437903f`):** the 14
+top-level `include_str!` constants at base lines 35–50 are replaced by
+accessor functions (or local `let` bindings where only one test uses them)
+that call `source_pins::source("<repo/relative/path>")`; call sites use the
+accessor and every needle/assertion stays byte-for-byte unchanged. The two
+inline `include_str!` calls at base lines 2729
+(`src/nvidia/src/gpu/display/scanout_register_model/mod.rs`) and 2739
+(`kernel-wddm/src/gsp_session/ampere_s2_dispatch.rs`) inside
+`stageb_s2_handle_resolution_pinned`, both in `stageb_w1_s3.rs`, likewise
+become `source_pins::source(...)` calls. All 16 seeded paths are verified in
+§4.5.
 
 | New file | Source lines | Tests |
 |---|---:|---:|
-| `gate5_review/support.rs` | 15–160 | — (shared imports/pin sources/helpers) |
+| `gate5_review/support.rs` | 15–160 | — (shared imports/helpers + 14 `source_pins::source` accessors; no raw `include_str!`) |
 | `gate5_review/guards_and_gate_hardening.rs` | 161–705 | 21 (6 guards + D1/D2/D9/X6/Z1/K5/frame-critical/D3–D8 seats; 4 ignored at 551/633/665/685 preserved verbatim) |
 | `gate5_review/modeset_seats.rs` | 706–1236 | 6 (`seat_now_ns_clamps_nonzero`, `seat_flush_publishes_after_clear`, `stageb_c1_arm_seat_pinned`, `modechange_flush_seat_pinned`, `stageb_c2_submit_seat_pinned`, `stageb_readiness_lifecycle_pinned`) |
 | `gate5_review/kernel_seats_cp.rs` | 1237–1687 | 8 (TDR seats, S1b sampler, PIK2 feed, vblank binding needles, gate9 allowlist, kernel CP adoption/wired, CP symbols) |
@@ -499,27 +531,43 @@ module path (`cli::tests::*`, `page_model::tests::*`, `gui::tests::*`) and all
 ### 4.2 Test-coverage matrix and `test_coverage_baseline.json`
 
 - `src/nvidia/src/gpu/vram_vaspace_model/tests.rs` stays the declared
-  `mod tests;` companion of `vram_vaspace_model.rs`. The auditor already
-  folds `<name>/tests/**/*.rs` sibling test modules into the owning module
-  row (`companion_extra`), so `unit_tests` stays 40, `vectors` stays true,
-  and no production module row is added. Baseline keys are repo-relative
-  module source paths and cannot change.
+  `mod tests;` companion of `vram_vaspace_model.rs`. The base auditor folds
+  `<name>/tests/**/*.rs` sibling test modules into the owning module row
+  (`companion_extra`), so `unit_tests` stays 40 and `vectors` stays true.
+  **Registry mismatch found (host-only review):** the accepted registry
+  pre-registers row `src/nvidia/src/gpu/vram_vaspace_model/tests.rs`, and
+  the updated `audit_test_coverage_matrix.py` skips any path for which
+  `registry.is_portion(rel)` is true **before** it reaches the sibling
+  `tests/**/*.rs` folding branch; it also reads companion `tests.rs` raw
+  without resolving its registry portions. If R4 listed the four planned
+  `vram_vaspace_model/tests/*.rs` chunks in that row's third column, the
+  auditor would count 0 companion unit tests instead of 40 (and the
+  generated `docs/TEST_COVERAGE_MATRIX.md` row would change). This requires
+  a REFACTOR-3 registry/tool ruling (see §4.5); R4 does not edit the
+  coverage tool or baseline.
 - `src/nvidia/tests/fuzz_models/` and
   `src/nvidia/tests/fuzz_coverage_closers/` chunks are still under the
   crate's `tests/` tree; the auditor's per-crate test corpus scans them
-  recursively. Splitting can only add corpus *file paths* to an already
-  non-empty name-match list, never remove a module-name mention, so the gap
-  set (`gap_keys`) and `tools/test_coverage_baseline.json` stay exactly
-  identical. The real-repo parity tests
-  (`test_committed_baseline_has_no_new_gaps` and
-  `test_committed_baseline_equals_gap_set`) must pass without baseline edits.
+  recursively. **Fuzz-stem mismatch found:** `_is_fuzz_suite(path)` tests the
+  file stem for `fuzz`/`_diff`, and the updated coverage tool does not
+  inherit the facade's fuzz flag for registered portions; chunks named
+  `core_models.rs` etc. would be classified non-fuzz, so modules mentioned
+  only in chunks would lose `fuzz_diff` presence and grow the gap set.
+  Plan adaptation: every test-bearing chunk in `fuzz_models/` and
+  `fuzz_coverage_closers/` carries the `fuzz_` prefix (tables in §3.3/§3.4),
+  so each recursive corpus entry remains fuzz=True and the baseline gap set
+  stays identical without a tool change. (If REFACTOR-3 prefers to inherit
+  the facade fuzz flag in the tool instead, the `fuzz_` names are still
+  valid; the tool change would be R3-owned, not R4-owned.)
 - `tests/parity/test_audit_test_coverage_matrix.py` pins the fixture path
   `src/nvidia/tests/fuzz_models.rs`; that path remains a valid file (the
-  thin root), so the parity test stays green.
+  thin root), so the parity test stays green. The real-repo parity tests
+  (`test_committed_baseline_has_no_new_gaps` and
+  `test_committed_baseline_equals_gap_set`) must pass without baseline edits.
 - `docs/TEST_COVERAGE_MATRIX.md` is generated from presence booleans and
-  module rows, so it is expected to be unchanged; it is still checked with
-  the generator in the final regen commit. `docs/DISPLAY_TEST_COVERAGE_AUDIT.md`
-  is checked by its generator as well.
+  module rows; it is expected to be unchanged provided the two mismatches
+  above are resolved. `docs/DISPLAY_TEST_COVERAGE_AUDIT.md` is checked by its
+  generator as well.
 
 ### 4.3 CPL ABI audit and other source scanners
 
@@ -562,27 +610,110 @@ no baseline JSON is hand-edited. Expected generated diffs are CPL ABI line
 references only (plus possibly test-corpus file lists if any generated table
 exposes them); counts must remain identical.
 
+### 4.5 Shared source-pin registry (accepted `c799db14` / tree `f437903f`)
+
+Authority: `docs/SOURCE_PIN_REGISTRY.md`, `tools/source_pin_registry.tsv`,
+`tools/source_pin_registry.py`, and `src/nvidia/tests/support/source_pins.rs`
+from REFACTOR-3's accepted commit `c799db14` / tree `f437903f`. REFACTOR-4
+must not invent a separate scheme. This worktree is still at base `28381753`
+without those files; they arrive with the new base A sends.
+
+**Pre-registered R4 rows (third column empty at registry commit; R4 fills it
+per split commit in deterministic logical/include order):**
+
+| Logical / facade path (pre-registered) | Planned repo-relative portions to append in order |
+|---|---|
+| `umd/nvdriver-umd/src/refexec.rs` | production children under `umd/nvdriver-umd/src/`: `refexec/error.rs`, `refexec/state.rs`, `refexec/executor.rs`, `refexec/resources.rs`, `refexec/draw.rs`, `refexec/shader.rs`, `refexec/surface_ops.rs`, `refexec/raster.rs`, `refexec/blend_depth.rs`, `refexec/sampling.rs` (tests stay under `refexec/tests*`, not production portions) |
+| `umd/nvdriver-umd/tests/fuzz_cmdstream.rs` | `umd/nvdriver-umd/tests/fuzz_cmdstream/cmdstream_core.rs`, `.../dxbc_shader_vm.rs`, `.../nvcs_bind_cb_mrt.rs`, `.../nvcs_varyings_slots_p1_34.rs`, `.../nvcs_slots_p1_33.rs`, `.../clear_resolve_sampler.rs` |
+| `src/nvidia/tests/fuzz_models.rs` | `src/nvidia/tests/fuzz_models/` + `fuzz_core_models.rs`, `fuzz_evo_bringup.rs`, `fuzz_channel_power_engine_telemetry.rs`, `fuzz_display_audio_sim.rs`, `fuzz_pre_gsp_video.rs`, `fuzz_mst_nvml_hw_queue.rs`, `fuzz_vram_bar_cursor.rs`, `fuzz_first_workload_irq.rs`, `fuzz_dma_sg_iommu.rs`, `fuzz_panel_edp_psr.rs`, `fuzz_fence_fifo_hardware_gsp.rs`, `fuzz_modeset_vblank_evo_aux.rs`, `fuzz_nop_kick_sink_eval.rs`, `fuzz_scanout_plan_ctxdma.rs`, `fuzz_evo_differential_dp_sink.rs`, `fuzz_hw_gate_hardening.rs`, `fuzz_gate5_gate6_differential.rs`, `fuzz_present_blit.rs`, `fuzz_gate6_tdr_pcie_thermal.rs` (all 19 prefixed from `src/nvidia/tests/fuzz_models/`) |
+| `src/nvidia/tests/fuzz_coverage_closers.rs` | `src/nvidia/tests/fuzz_coverage_closers/common.rs`, `.../fuzz_dp_gmmu_umd.rs`, `.../fuzz_display_controllers_misc.rs`, `.../fuzz_watchdog_sync_gsp.rs`, `.../fuzz_ga10x_boot.rs`, `.../fuzz_pre_gsp_wddm_state.rs`, `.../fuzz_modeset_fence_vblank.rs`, `.../fuzz_scanout_gate5.rs` |
+| `src/nvidia/tests/gate5_review.rs` | `src/nvidia/tests/gate5_review/support.rs`, `.../guards_and_gate_hardening.rs`, `.../modeset_seats.rs`, `.../kernel_seats_cp.rs`, `.../scratch_rearm_s2.rs`, `.../stageb_w1_s3.rs` |
+| `src/nvidia/src/gpu/vram_vaspace_model/tests.rs` | `src/nvidia/src/gpu/vram_vaspace_model/tests/` + four chunks in §3.6 **only after the companion-folding mismatch below is resolved by REFACTOR-3** (otherwise leave row empty so existing `companion_extra` folding keeps the 40-test count) |
+
+Rules for every split commit:
+- Add only the paths created by that commit, in facade+portion order, then
+  run `python3 tools/source_pin_registry.py --check --json` (must report
+  `ok: true`, `errors: []`, no missing/overlap). Never list a facade as its
+  own portion; never add a path owned by another logical row; never edit a
+  pin needle/assertion/test name to satisfy `--check`.
+- The registry validator scans `src/nvidia/tests/**/*.rs` for both
+  `include_str!` and `source_pins::source` calls. `gate5_review` chunks use
+  only `source_pins::source(...)`; fuzz/gate5 chunk files are in subdirs and
+  top-level `tools/run_fuzz_suite.sh` script pins are unaffected.
+- The pre-registered `src/nvidia/src/gpu/vram_vaspace_model/tests.rs` row
+  and the fuzz-stem finding in §4.2 are **reported mismatches** for
+  REFACTOR-3/B to rule on before STEP 2; no R4 tool edit and no baseline
+  edit is proposed.
+
+**`gate5_review.rs` wiring and pre-seeded pin paths (16/16 present):**
+The root declares `#[path = "support/source_pins.rs"] mod source_pins;` and
+replaces every literal `include_str!` with `source_pins::source(...)` (14
+top-level pin accessors in `gate5_review/support.rs` plus the 2 inline pins
+at base lines 2729 and 2739 in `gate5_review/stageb_w1_s3.rs`). Verified
+against `c799db14:tools/source_pin_registry.tsv`: all 16 logical paths used
+by `gate5_review.rs` are already registered — no missing entry and no path
+mismatch:
+
+`kernel-wddm/src/gsp_session/ampere.rs`,
+`kernel-wddm/src/dxgk/kmdod/present_gate.rs`,
+`src/nvidia/src/optin_state.rs`, `kernel-wddm/src/vblank_chain.rs`,
+`kernel-wddm/src/dxgk.rs`, `kernel-wddm/src/permit_io.rs`,
+`kernel-wddm/src/gsp_session.rs`,
+`kernel-wddm/src/gsp_session/ampere_s2_steps.rs`,
+`kernel-wddm/src/gsp_session/ampere_s2_teardown.rs`,
+`kernel-wddm/src/dxgk/notifier_bind.rs`,
+`kernel-wddm/src/flip_program.rs`,
+`src/nvidia/src/gpu/display/flip_chain_model.rs`,
+`src/nvidia/src/gpu/display/scanout_presenter.rs`,
+`src/nvidia/src/gpu/display/present_model.rs`,
+`src/nvidia/src/gpu/display/scanout_register_model/mod.rs`,
+`kernel-wddm/src/gsp_session/ampere_s2_dispatch.rs`.
+
+Every symbol/const call site in the moved chunks uses the accessor, while
+all needles, assertions, seeds, `#[ignore]` attributes, and 42 test names
+stay unchanged. REFACTOR-3 does not edit `gate5_review.rs`; R4 owns this
+wiring.
+
+**Registry audit integration:** the accepted registry also makes
+`audit_test_coverage_matrix.py`, `audit_model_wiring.py`,
+`audit_cpl_abi.py`, and `audit_display_ddis.py` read logical source
+(facade+portions) for registered production splits. `refexec` and CPL are
+not under `src/nvidia/src`/`tests` scan roots for those tools; the only
+core-src split in this lane is the `vram_vaspace_model` test companion
+covered by the mismatch above. Final generated docs still come only from a
+single generator regen commit after all moves and the R3 fix/ruling.
+
 ## 5. Mechanical STEP 2 commit sequence (not started)
 
-Only after B accepts this plan and preconditions are composed:
+Only after the accepted plan's preconditions are composed and A sends the new
+base SHA:
 
-1. Rebase/copy the plan onto the composed base; re-run the inventory line
-   check and update line ranges in this plan's execution notes if the
-   composed base shifted them (no code logic edits).
-2. **UMD refexec production** — facade + 10 child modules; run `refexec`
+1. Rebase/copy the plan onto the composed base (must include accepted
+   registry `c799db14`/`f437903f`); re-run the inventory line check and update
+   line ranges in execution notes if the composed base shifted them (no code
+   logic edits). Confirm R3's ruling on the two §4.2/§4.5 mismatches before
+   touching `vram_vaspace_model/tests.rs`.
+2. **UMD refexec production** — facade + 10 child modules; add production
+   child paths to `umd/nvdriver-umd/src/refexec.rs` row in
+   `tools/source_pin_registry.tsv`; run registry `--check --json`, `refexec`
    unit tests, `fuzz_surface_scene`, `shader_vm` callers; verify public
    symbols unchanged.
-3. **UMD refexec tests** — `refexec/tests.rs` + 6 chunks; test names/count
-   19 unchanged.
-4. **UMD fuzz_cmdstream** — root + 6 chunks; target `fuzz_cmdstream`
-   (15 tests) green.
-5. **nvidia fuzz_models** — root + 19 chunks; 66 tests green; runner pin
-   and coverage baseline unchanged.
-6. **nvidia fuzz_coverage_closers** — root + 7 chunks; 32 tests green.
-7. **nvidia gate5_review** — root + support + 5 chunks; 42 tests / 4 ignored
-   green (`cargo test -p nv-win-core --test gate5_review` and `-- --ignored`).
+3. **UMD refexec tests** — `refexec/tests.rs` + 6 chunks; register chunks per
+   R3/B ruling if required; test names/count 19 unchanged.
+4. **UMD fuzz_cmdstream** — root + 6 chunks; add chunk paths to row; run
+   registry `--check`; target `fuzz_cmdstream` (15 tests) green.
+5. **nvidia fuzz_models** — root + 19 `fuzz_*` chunks; add chunk paths to
+   row; run registry `--check`; 66 tests green; runner pin and coverage
+   baseline unchanged.
+6. **nvidia fuzz_coverage_closers** — root + `common.rs` + 7 `fuzz_*`
+   chunks; add chunk paths to row; run registry `--check`; 32 tests green.
+7. **nvidia gate5_review** — root (`#[path = "support/source_pins.rs"] mod
+   source_pins;`) + support + 5 chunks; add chunk paths to row; run registry
+   `--check`; 42 tests / 4 ignored green (`cargo test -p nv-win-core --test
+   gate5_review` and `-- --ignored`).
 8. **vram_vaspace_model tests** — root + 4 chunks; 40 tests green; coverage
-   audit and display coverage audit show same unit count / no new gaps.
+   audit and display coverage audit show same unit count / no new gaps;
+   registry row updated only per R3's ruling on the companion mismatch.
 9. **CPL production facades** — split in owner groups:
    `json/`, `display_modes/`, `display/`, `backend/`, `profiles/`,
    `gpu_status/`, `win_ccd/`, `driver_packages/`, `telemetry_history/`,
@@ -628,6 +759,15 @@ hardware is involved.
   counts (expected: 19/15/66/32/42+4 ignored/40 and CPL module test counts
   2/8/9/3/9/4/2/0+16/0+10/0/0/0+27/13/13 unchanged). Any difference is a
   blocking defect.
+- **Source-pin registry (per split commit):**
+  `python3 tools/source_pin_registry.py --check --json` must report
+  `"ok": true` with `errors: []`, zero missing files, zero overlaps. Run it
+  immediately after adding the commit's portion paths to
+  `tools/source_pin_registry.tsv`; never defer registration to a later
+  commit. Also run the shared registry parity tests
+  (`tests/parity/test_source_pin_registry.py` / Rust
+  `cargo test -p nv-win-core --test source_pin_registry`) once the new base
+  includes the accepted registry.
 - **Offline audits:** `python3 tools/audit_test_coverage_matrix.py --baseline
   tools/test_coverage_baseline.json`, `python3 tools/audit_display_test_coverage.py
   --baseline tools/display_test_coverage_baseline.json`,
@@ -644,25 +784,27 @@ hardware is involved.
 
 | Lane | Observed branch / worktree / tip | Files it touches | Overlap with REFACTOR-4 | Rule / order |
 |---|---|---|---|---|
-| **FIX-2 frame fix** | `wt/driverentry-stack-fix` at `28381753` (dirty: `kernel-wddm/src/display_state.rs`, `dxgk/kmdod/vidpn.rs`, `vblank_chain.rs`, `src/nvidia/src/gpu/display/{dcb,mod,mode_list,modeset_matrix_model}.rs`, `rmapi/mod.rs`, `wddm_state.rs`); separate dirty `wt/fix2-hvci-stack` has the same theme plus `dxgk.rs`/`umd_submit_valid.rs` and untracked `size_probe.rs` | KMD init/display inline-frame fixes, maybe stack audit tool | No direct scoped file overlap. Indirect: `gate5_review.rs` source pins `include_str!` `kernel-wddm/src/dxgk.rs`, `display_state.rs`, `vblank_chain.rs`, etc.; REFACTOR-3 also owns `rmapi/mod.rs` and display core files; shared generated docs | **Compose before REFACTOR-4 STEP 2.** Rebase plan line ranges after compose; run gate5_review + full tests; resolve any source-pin text changes in FIX-2/composition, not by weakening pins. |
-| **ESC-A F4/F9** | `fix/esc-f4-f9-composition` in `/home/pepe/nvdriver-wt/esc-f4f9-composition`, tip `166daa3c` (clean) | `kernel-wddm/src/dxgk.rs`, `src/nvidia/src/gpu/umd_submit_valid.rs`, `wddm_state.rs`, `src/nvidia/tests/escape_security.rs`, generated docs, capture/IRQL baselines and parity pins | No direct scoped file overlap. `fuzz_coverage_closers.rs` contains `fuzz_umd_submit_valid_bytes_and_state` (calls public model); older escape branches also touched `fuzz_models.rs::fuzz_gsp_pointer_controls`, but this composition tip does not | **Compose before STEP 2.** Keep escape test changes out of our split; if an ESC-A rebase later touches `fuzz_models.rs`, only the `fence_fifo_hardware_gsp.rs` portion is conflicted; re-apply their oracle assertion verbatim, never hand-merge into moved chunks. |
-| **IMPL-2 hwqueue honest** | `wt/impl2-hwq-2838` at `ac8e238d` (clean) | `kernel-wddm/src/dxgk.rs`, `src/nvidia/src/gpu/hw_queue_model.rs`, new `hw_queue_model/ddi_signal.rs` + tests, `wddm_state.rs`, new `src/nvidia/tests/fuzz_hw_queue_ddi.rs`, generated docs, `irql_baseline.json` | No direct scoped file overlap. `fuzz_models.rs` has `fuzz_hw_queue_hostile_sequences` in `mst_nvml_hw_queue.rs`; new test file `fuzz_hw_queue_ddi.rs` is a new top-level fuzz suite outside this lane | **Compose before STEP 2.** Do not absorb `fuzz_hw_queue_ddi.rs` into our chunks; keep `docs/TEST_COVERAGE_MATRIX.md` regeneration after composition so both lanes' rows are current. |
+| **FIX-2 frame fix** | `wt/driverentry-stack-fix` at `28381753` (dirty: `kernel-wddm/src/display_state.rs`, `dxgk/kmdod/vidpn.rs`, `vblank_chain.rs`, `src/nvidia/src/gpu/display/{dcb,mod,mode_list,modeset_matrix_model}.rs`, `rmapi/mod.rs`, `wddm_state.rs`); separate dirty `wt/fix2-hvci-stack` has the same theme plus `dxgk.rs`/`umd_submit_valid.rs` and untracked `size_probe.rs` | KMD init/display inline-frame fixes, maybe stack audit tool | No direct scoped file overlap. Indirect: `gate5_review.rs` reads logical sources (`kernel-wddm/src/dxgk.rs`, `vblank_chain.rs`, etc.) through `source_pins::source`; FIX-2 edits `vblank_chain.rs`; REFACTOR-3 also owns `rmapi/mod.rs` and display core files; shared generated docs | **Compose before REFACTOR-4 STEP 2.** Rebase plan line ranges after compose; run registry `--check`, gate5_review + full tests; resolve any source-pin text changes in FIX-2/composition, not by weakening pins. |
+| **ESC-A F4/F9** | `fix/esc-f4-f9-composition` in `/home/pepe/nvdriver-wt/esc-f4f9-composition`, tip `166daa3c` (clean) | `kernel-wddm/src/dxgk.rs`, `src/nvidia/src/gpu/umd_submit_valid.rs`, `wddm_state.rs`, `src/nvidia/tests/escape_security.rs`, generated docs, capture/IRQL baselines and parity pins | No direct scoped file overlap. `fuzz_coverage_closers.rs` contains `fuzz_umd_submit_valid_bytes_and_state` (calls public model); older escape branches also touched `fuzz_models.rs::fuzz_gsp_pointer_controls`, but this composition tip does not | **Compose before STEP 2.** Keep escape test changes out of our split; if an ESC-A rebase later touches `fuzz_models.rs`, only the `fuzz_models/fuzz_fence_fifo_hardware_gsp.rs` portion is conflicted; re-apply their oracle assertion verbatim, never hand-merge into moved chunks. |
+| **IMPL-2 hwqueue honest** | `wt/impl2-hwq-2838` at `ac8e238d` (clean) | `kernel-wddm/src/dxgk.rs`, `src/nvidia/src/gpu/hw_queue_model.rs`, new `hw_queue_model/ddi_signal.rs` + tests, `wddm_state.rs`, new `src/nvidia/tests/fuzz_hw_queue_ddi.rs`, generated docs, `irql_baseline.json` | No direct scoped file overlap. `fuzz_models.rs` has `fuzz_hw_queue_hostile_sequences` in `fuzz_models/fuzz_mst_nvml_hw_queue.rs`; new test file `fuzz_hw_queue_ddi.rs` is a new top-level fuzz suite outside this lane | **Compose before STEP 2.** Do not absorb `fuzz_hw_queue_ddi.rs` into our chunks; keep `docs/TEST_COVERAGE_MATRIX.md` regeneration after composition so both lanes' rows are current. |
 | **PS5.1 validate fix** | `wt/ps51-validate-fix` at `6e501f59` (clean) | `tools/build_sys.ps1`, `tools/validate_all.ps1` | None in source scope; validation gate tooling | Compose before final gate as required; use its PowerShell-safe commands when running the Windows gate. No file conflict. |
-| **REFACTOR-1 dxgk** | `wt/refactor1-dxgk` at `28381753` (clean, plan-only thread) | `kernel-wddm/src/dxgk.rs` + handler splits | No direct file overlap, **but major indirect pin conflict:** `gate5_review.rs` `DXGK_RS = include_str!(dxgk.rs)` asserts tokens inside `dxgk.rs` (`stageb_*`, `kernel_cp_adoption_*`, etc.). A thin `dxgk.rs` facade would remove moved function bodies from that include_str. Similar source-pin readers exist in parity tests | Plan/execute REFACTOR-1 independently, but before composing with REFACTOR-4 coordinate one of: (a) REFACTOR-1 preserves pinned functions in the facade or updates pin-source collection in its own lane, (b) joint composition makes `gate5_review.rs` include the facade + child files while keeping every assertion/needle and test name. REFACTOR-4 does not alter pins or assertions. |
-| **REFACTOR-2 kmd splits** | `wt/refactor2-kmd` at `28381753` (clean) | `hw_exec.rs`, `gsp_session.rs`, `gsp_session/ampere.rs`, `admin.rs`, `vblank_chain.rs` | No direct file overlap. **Same indirect pin conflict:** `gate5_review.rs` `include_str!` reads `ampere.rs`, `vblank_chain.rs`, `gsp_session.rs`, `ampere_s2_steps.rs`, `ampere_s2_teardown.rs`, `permit_io.rs`; moving function bodies to child modules would break text pins unless pin collection is extended (without changing needles) or facades retain pinned text | Compose after REFACTOR-1/2 settle pin-source strategy; re-run `gate5_review` plus `test_s2_*` parity pins before accepting REFACTOR-4 test split. |
-| **REFACTOR-3 core/ABI splits** | `wt/refactor3-core` at `28381753` (clean) | `rmapi/mod.rs`, `rmapi/controls.rs`, `first_modeset_model.rs`, `channel_alloc_model.rs`, `gate5_rm_sequence_model.rs`, `first_workload_model.rs`, `wddm.rs`, `wddm_args.rs`; shared `include_str` pin registry; later folder grouping/rename plan | No direct scoped file overlap: REFACTOR-4 owns test monoliths and `vram_vaspace_model/tests.rs`; REFACTOR-3 owns production core/ABI files and the shared `include_str` pin registry. Indirect: shared generated docs `TEST_COVERAGE_MATRIX.md` / `DISPLAY_TEST_COVERAGE_AUDIT.md`, docs pointers, and source pins if core/ABI production files move (facade re-exports keep test public paths) | **Dependency ruling:** REFACTOR-3 owns the shared `include_str` pin registry and it must be accepted before REFACTOR-4 STEP 2; coordinate so `gate5_review.rs` pin handling uses that registry (no separate scheme) while preserving every assertion, needle, and test name. Compose REFACTOR-3 production moves before REFACTOR-4 test chunks where possible; keep facades at original paths so `fuzz_models`/`gate5_review` public imports still compile. Final generated-doc regen happens once after both lanes. REFACTOR-3 must not edit the test monoliths owned here. |
+| **REFACTOR-1 dxgk** | `wt/refactor1-dxgk` at `28381753` (clean, plan-only thread) | `kernel-wddm/src/dxgk.rs` + handler splits; fills `kernel-wddm/src/dxgk.rs` row portions in accepted registry using REFACTOR-3's API | No direct file overlap. `gate5_review` reads logical `kernel-wddm/src/dxgk.rs` through `source_pins::source`, so when REFACTOR-1 splits `dxgk.rs` its portions must be added to that pre-registered row (in logical order) and `source_pin_registry.py --check` must pass before refactor tests move; no separate pin scheme | Plan/execute REFACTOR-1 independently; add its `dxgk.rs` portions to the registry row in the move commit (do not make REFACTOR-4 search child files). Verify `gate5_review` needles unchanged after compose; REFACTOR-4 does not alter pins or assertions. |
+| **REFACTOR-2 kmd splits** | `wt/refactor2-kmd` at `28381753` (clean) | `hw_exec.rs`, `gsp_session.rs`, `gsp_session/ampere.rs`, `admin.rs`, `vblank_chain.rs`; each is pre-registered in `tools/source_pin_registry.tsv` (plus `gsp_session/ampere_s2_*` and `permit_io.rs` pins) | No direct file overlap. `gate5_review` reads logical sources for `ampere.rs`, `vblank_chain.rs`, `gsp_session.rs`, `ampere_s2_steps.rs`, `ampere_s2_teardown.rs`, `ampere_s2_dispatch.rs`, `permit_io.rs`; REFACTOR-2 must append its portion paths to each pre-registered row | Compose REFACTOR-2 after adding its portions to the registry rows and running `--check`; re-run `gate5_review` plus `test_s2_*` parity pins. No separate scheme; no facade-text pin workaround. |
+| **REFACTOR-3 core/ABI splits + registry** | `wt/refactor3-core` at `c799db14` / tree `f437903f` (registry accepted; current worktree only has uncommitted docs status edits); base still `28381753` | 9 production core/ABI files; owns `tools/source_pin_registry.tsv`, `tools/source_pin_registry.py`, `docs/SOURCE_PIN_REGISTRY.md`, `src/nvidia/tests/support/source_pins.rs`; audit tools wired to registry; R3 does not edit `gate5_review.rs` | No direct scoped file overlap; REFACTOR-4 owns `gate5_review.rs` wiring and the six pre-registered R4 rows. Indirect: shared generated docs, docs pointers, and two host-side registry/tool mismatches found against R4's plan (§4.2/§4.5) needing R3's ruling/fix before STEP 2 | **Registry dependency satisfied by `c799db14`/`f437903f`; must be composed in the new base.** R4 wires `gate5_review.rs` via `#[path = "support/source_pins.rs"] mod source_pins;` + `source_pins::source("...")` (no separate scheme), adds R4 portion paths per split commit, runs `--check`. R3 resolves the `vram_vaspace_model/tests.rs` companion-folding issue and either accepts R4 `fuzz_*` chunk naming or inherits facade fuzz flag; R3 must not edit R4 test monoliths. Final generated-doc regen happens once after both lanes. |
 | **Standards code hygiene** (concurrent helper) | thread "Standards: code hygiene", 16 files under `kernel-wddm/src` and `src/nvidia/src`, comments/private names only | Comment/doc/private-name cleanup, possibly inside display/core files | No scoped test/UMD/CPL file expected; if it touches `vram_vaspace_model/*` or CPL/UMD, its edits land first | Compose before REFACTOR-4 STEP 2 (per orchestrator A/B order); private renames must list in the hygiene report; no public renames, so facade re-exports stay valid. |
 
 General conflict rules:
 
 1. Never resolve a conflict by editing moved test logic or generated docs by
-   hand. Land semantic lanes first (FIX-2, ESC-A, IMPL-2, PS5.1), then
-   rebase this plan and re-run the mechanical split on the composed base.
-2. REFACTOR-1/2 source-pin impact is an explicit OPEN dependency: per the
-   B/A ruling, REFACTOR-3 owns the shared `include_str` pin registry and it
-   must be accepted before any REFACTOR-2 or REFACTOR-4 STEP 2; `gate5_review`
-   pin handling must use that registry (no separate scheme) while preserving
-   every assertion, needle, and test name.
+   hand. Land semantic lanes first (FIX-2, ESC-A, IMPL-2, PS5.1, hygiene),
+   then rebase this plan and re-run the mechanical split on the composed base.
+2. Per the B/A ruling, REFACTOR-3 owns the shared `include_str` pin registry
+   and API; it is accepted at `c799db14` / tree `f437903f`. REFACTOR-4 wires
+   `gate5_review` and registers its own split portions via that API (no
+   separate scheme), while REFACTOR-1/2 register their production portions
+   in their own rows before moving pinned sources. All needles, assertions,
+   and test names stay unchanged. The two mismatches in §4.2/§4.5 require a
+   REFACTOR-3 ruling/fix before STEP 2 touches those rows.
 3. Generated docs and docs pointers are conflict-prone shared surfaces; this
    lane does not edit `AGENTS.md` (the orchestrator adds pointers at landing),
    and the generator-only regen commit is last, after every in-flight and
@@ -672,14 +814,24 @@ General conflict rules:
 
 ## 8. OPEN items and risks
 
-- **OPEN (B acceptance):** the 400-line CPL threshold and the `include!`
-  test-chunk mechanism are this plan's choices; B may require a different
-  threshold or `#[path] mod` convention. `include!` is chosen specifically
-  to keep full test names byte-identical; switching to `mod` would prefix
-  every test name and is therefore not proposed.
-- **OPEN (REFACTOR-1/2 source pins):** resolution must be co-designed with
-  those lanes as described in section 7; this plan does not weaken or
-  rewrite `gate5_review` assertions.
+- **RESOLVED by accepted registry (`c799db14` / tree `f437903f`):**
+  REFACTOR-4 `gate5_review` wiring is fixed to
+  `#[path = "support/source_pins.rs"] mod source_pins;` +
+  `source_pins::source("...")`; all 16 seeded pin paths are present. R4
+  registers its new portion paths and runs `tools/source_pin_registry.py
+  --check --json` per split commit.
+- **OPEN (R3 registry/tool mismatch ruling):** (a) adding the four
+  `vram_vaspace_model/tests/*.rs` chunks as portions of the pre-registered
+  `vram_vaspace_model/tests.rs` row currently drops the matrix unit-test
+  count 40 → 0 due to `discover_modules` skipping registered portions before
+  sibling companion folding and companion reads not using registry paths;
+  (b) `_is_fuzz_suite` classifies non-`fuzz_` chunk stems non-fuzz. R4's plan
+  adapts (b) by naming test-bearing chunks `fuzz_*.rs`; (a) waits for R3 to
+  either fix companion registry folding or rule to keep that row empty. No
+  R4 tool/baseline edits.
+- **OPEN (B pre-compose):** STEP 2 base SHA from A after FIX-2, ESC-A,
+  IMPL-2, hygiene and registry compose; the 400-line CPL scope and `include!`
+  mechanism were accepted by B (CPL >=400 stays in scope).
 - **Formatting caveat:** `cargo fmt --check` does not inspect `include!`
   chunks; direct `rustfmt --check` over the chunk list is mandatory at every
   commit that touches test chunks.
