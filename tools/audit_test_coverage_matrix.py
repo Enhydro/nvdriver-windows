@@ -144,9 +144,67 @@ def _test_files(base: Path, crate_rel: Path) -> List[Path]:
     return sorted(tests_dir.rglob("*.rs"))
 
 
-def _is_fuzz_suite(path: Path) -> bool:
-    stem = path.stem
+def _is_fuzz_suite(path: Path, registry=None, base: Optional[Path] = None) -> bool:
+    """Classify a test file as fuzz/differential.
+
+    Registered split portions inherit their facade's classification so a
+    non-fuzz chunk stem under a ``fuzz_*`` / ``*_diff`` facade still counts.
+    """
+    candidate = path
+    if registry is not None and base is not None:
+        try:
+            rel = path.relative_to(base).as_posix()
+        except ValueError:
+            rel = None
+        if rel is not None:
+            entry = registry.entry_for(rel)
+            if entry is not None:
+                candidate = base / entry.facade
+    stem = candidate.stem
     return "fuzz" in stem or stem.endswith("_diff") or "_diff_" in stem
+
+
+def _companion_paths(
+    base: Path,
+    companion: Optional[str],
+    companion_extra: object,
+    registry,
+) -> List[Path]:
+    """Resolve companion tests.rs + chunks through the logical registry.
+
+    A registered ``tests.rs`` facade expands to facade + ordered portions;
+    sibling ``tests/**/*.rs`` entries are expanded only when registered as a
+    portion (unregistered siblings remain themselves). Duplicate paths are
+    suppressed while preserving order.
+    """
+    ordered: List[Path] = []
+    seen: set[str] = set()
+
+    def append_logical(rel: str) -> None:
+        for logical in registry.paths_for(rel):
+            if logical in seen:
+                continue
+            seen.add(logical)
+            ordered.append(base / logical)
+
+    if companion:
+        append_logical(str(companion))
+    if isinstance(companion_extra, list):
+        for path in companion_extra:
+            if not isinstance(path, Path):
+                continue
+            try:
+                rel = path.relative_to(base).as_posix()
+            except ValueError:
+                rel = None
+            if rel is not None:
+                append_logical(rel)
+            else:
+                key = str(path)
+                if key not in seen:
+                    seen.add(key)
+                    ordered.append(path)
+    return ordered
 
 
 def audit_test_coverage(root: Optional[Path] = None) -> Dict[str, object]:
@@ -174,6 +232,8 @@ def audit_test_coverage(root: Optional[Path] = None) -> Dict[str, object]:
             docs_texts[path.relative_to(base).as_posix()] = _read(path)
     agents_text = _read(base / "AGENTS.md")
 
+    registry = load_registry(base)
+
     # Per-crate integration test corpus (code only, comments stripped).
     test_corpus: Dict[str, List[Dict[str, object]]] = {}
     for crate, rel_root in CRATES.items():
@@ -185,12 +245,10 @@ def audit_test_coverage(root: Optional[Path] = None) -> Dict[str, object]:
                     "file": path.relative_to(base).as_posix(),
                     "stem": path.stem,
                     "cleaned": cleaned,
-                    "fuzz": _is_fuzz_suite(path),
+                    "fuzz": _is_fuzz_suite(path, registry=registry, base=base),
                 }
             )
         test_corpus[crate] = corpus
-
-    registry = load_registry(base)
     rows: List[Dict[str, object]] = []
     gap_keys: List[str] = []
     totals = {
@@ -219,13 +277,12 @@ def audit_test_coverage(root: Optional[Path] = None) -> Dict[str, object]:
         raw = "\n".join(source_parts)
         cleaned = strip_comments_and_strings(raw)
         unit_tests = cleaned.count("#[test]")
-        companion_paths: List[Path] = []
-        companion = row["companion_tests"]
-        if companion:
-            companion_paths.append(base / str(companion))
-        companion_extra = row.get("companion_extra", [])
-        if isinstance(companion_extra, list):
-            companion_paths.extend(p for p in companion_extra if isinstance(p, Path))
+        companion_paths = _companion_paths(
+            base,
+            row.get("companion_tests"),  # type: ignore[arg-type]
+            row.get("companion_extra", []),
+            registry,
+        )
         companion_raw = "\n".join(_read(p) for p in companion_paths)
         if companion_raw:
             unit_tests += strip_comments_and_strings(companion_raw).count("#[test]")

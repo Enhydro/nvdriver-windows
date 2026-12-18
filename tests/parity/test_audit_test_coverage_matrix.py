@@ -177,6 +177,106 @@ class FixtureTests(unittest.TestCase):
             self.assertIn("`src/common/abi/src/baz.rs`", md)
 
 
+def _write_registry(root: Path, rows) -> None:
+    _write(
+        root,
+        "tools/source_pin_registry.tsv",
+        "# test registry\n" + "\n".join(rows) + "\n",
+    )
+
+
+class RegistryPortionRegressionTests(unittest.TestCase):
+    """RED/GREEN regression for split companions/portions (c799db14 defects)."""
+
+    def test_registered_companion_chunks_keep_unit_tests_at_40(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(root, "src/nvidia/src/gpu/vram_vaspace_model.rs", "pub fn go() {}\n")
+            _write(
+                root,
+                "src/nvidia/src/gpu/vram_vaspace_model/tests.rs",
+                "// split companion root (no tests here)\n",
+            )
+            chunks = []
+            for part in range(4):
+                tests = "\n".join(
+                    f"#[test]\nfn vram_t_{part}_{i}() {{}}\n" for i in range(10)
+                )
+                rel = f"src/nvidia/src/gpu/vram_vaspace_model/tests/chunk_{part}.rs"
+                _write(root, rel, tests)
+                chunks.append(rel)
+            row = (
+                "src/nvidia/src/gpu/vram_vaspace_model/tests.rs\t"
+                "src/nvidia/src/gpu/vram_vaspace_model/tests.rs\t"
+                + ",".join(chunks)
+            )
+            # With the chunks registered as portions of tests.rs, the
+            # companion must expand via registry.paths_for() to all 4 chunks.
+            # (This row was 40 -> 0 before the c799db14 fix.)
+            _write_registry(root, [row])
+            report = audit_test_coverage(root)
+            rows = _by_file(report)
+            vram = rows["src/nvidia/src/gpu/vram_vaspace_model.rs"]
+            self.assertEqual(vram["unit_tests"], 40, vram)
+            for chunk in chunks:
+                self.assertNotIn(chunk, rows)
+            self.assertIn(
+                "src/nvidia/src/gpu/vram_vaspace_model.rs",
+                gap_keys(report),
+                "no fuzz/diff test mentions vram in this fixture",
+            )
+
+            # RED control: the same 4 chunk files without registration fold via
+            # the legacy sibling branch only because their path contains
+            # tests/; the registered-portion case above is the regression.
+            _write_registry(root, [])
+            legacy = audit_test_coverage(root)
+            self.assertEqual(
+                _by_file(legacy)["src/nvidia/src/gpu/vram_vaspace_model.rs"]["unit_tests"],
+                40,
+            )
+
+    def test_registered_fuzz_portion_inherits_facade_flag_even_common_stem(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(root, "src/nvidia/src/foo_model.rs", "pub fn go() {}\n")
+            _write(root, "src/nvidia/src/bar_model.rs", "pub fn go() {}\n")
+            _write(root, "src/nvidia/tests/fuzz_models.rs", "// split suite root\n")
+            core_rel = "src/nvidia/tests/fuzz_models/core_models.rs"
+            common_rel = "src/nvidia/tests/fuzz_models/common.rs"
+            _write(root, core_rel, "fn f() { foo_model::go(); }\n")
+            _write(root, common_rel, "fn g() { bar_model::go(); }\n")
+            _write_registry(
+                root,
+                [
+                    "src/nvidia/tests/fuzz_models.rs\tsrc/nvidia/tests/fuzz_models.rs\t"
+                    f"{core_rel},{common_rel}"
+                ],
+            )
+            report = audit_test_coverage(root)
+            rows = _by_file(report)
+            foo = rows["src/nvidia/src/foo_model.rs"]
+            bar = rows["src/nvidia/src/bar_model.rs"]
+            self.assertEqual(foo["fuzz_diff_tests"], [core_rel], foo)
+            self.assertEqual(bar["fuzz_diff_tests"], [common_rel], bar)
+            self.assertEqual(new_gaps(report, set()), [])
+            self.assertNotIn("src/nvidia/src/foo_model.rs", gap_keys(report))
+            self.assertNotIn("src/nvidia/src/bar_model.rs", gap_keys(report))
+
+            # RED mutant: unregister the portions; the facade has no mentions
+            # and the non-fuzz chunk stems must no longer count as fuzz/diff.
+            _write_registry(
+                root,
+                ["src/nvidia/tests/fuzz_models.rs\tsrc/nvidia/tests/fuzz_models.rs"],
+            )
+            mutant = audit_test_coverage(root)
+            mrows = _by_file(mutant)
+            self.assertEqual(mrows["src/nvidia/src/foo_model.rs"]["fuzz_diff_tests"], [])
+            self.assertEqual(mrows["src/nvidia/src/bar_model.rs"]["fuzz_diff_tests"], [])
+            self.assertIn("src/nvidia/src/foo_model.rs", gap_keys(mutant))
+            self.assertIn("src/nvidia/src/bar_model.rs", gap_keys(mutant))
+
+
 class RealRepoTests(unittest.TestCase):
     # The real-repo scan is the expensive part of this module; both tests
     # assert read-only properties of the same deterministic report, so it is

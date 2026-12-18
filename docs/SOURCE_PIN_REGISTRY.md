@@ -90,7 +90,9 @@ URL). Exit 0 only when the registry is clean.
 - `tools/audit_test_coverage_matrix.py`: registered portion files are folded
   into the owning facade row (they do not become new module rows or grow
   `tools/test_coverage_baseline.json`); module raw text/unit-test counts come
-  from facade + portions.
+  from facade + portions, including `tests.rs` companion portions (chunks keep
+  the owning module's unit-test count), and integration-test portions inherit
+  their facade's fuzz/differential classification regardless of chunk stem.
 - `tools/audit_model_wiring.py`: model discovery skips registered portions and
   aggregates `public_surface()` over facade + portions, so model surface
   counts/status remain stable across a split.
