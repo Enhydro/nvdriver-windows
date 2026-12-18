@@ -27,12 +27,6 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_control_interrupt",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_control_interrupt2",
       "kind": "missing_irql_doc"
     },
@@ -123,12 +117,6 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_dpc_routine",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_enum_vid_pn_cofunc_modality",
       "kind": "missing_irql_doc"
     },
@@ -148,12 +136,6 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_get_standard_allocation_driver_data",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_interrupt_routine",
       "kind": "missing_irql_doc"
     },
     {
@@ -356,12 +338,6 @@
     },
     {
       "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "sync_notify_dma_completed",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
       "file": "kernel-wddm/src/dxgk/init.rs",
       "handler": "dxgk_ddi_add_device",
       "kind": "missing_irql_doc"
@@ -370,6 +346,30 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk/init.rs",
       "handler": "dxgk_ddi_unload",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/interrupt.rs",
+      "handler": "dxgk_ddi_control_interrupt",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/interrupt.rs",
+      "handler": "dxgk_ddi_dpc_routine",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/interrupt.rs",
+      "handler": "dxgk_ddi_interrupt_routine",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/interrupt.rs",
+      "handler": "sync_notify_dma_completed",
       "kind": "missing_irql_doc"
     },
     {

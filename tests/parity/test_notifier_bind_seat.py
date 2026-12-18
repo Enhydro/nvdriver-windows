@@ -18,15 +18,23 @@ evidence only.
 from __future__ import annotations
 
 import re
+import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 KERNEL_SRC = ROOT / "kernel-wddm" / "src"
+sys.path.insert(0, str(ROOT / "tools"))
+
+from source_pin_registry import read_logical_source  # noqa: E402
 
 
 def _read(rel: str) -> str:
     return (ROOT / rel).read_text(encoding="utf-8")
+
+
+def _read_dxgk_logical() -> str:
+    return read_logical_source(ROOT, "kernel-wddm/src/dxgk.rs")
 
 
 def _normalized(text: str) -> str:
@@ -58,7 +66,7 @@ class NotifierBindSeatTests(unittest.TestCase):
         self.module = _normalized(self.module_raw)
         self.vblank_raw = _read("kernel-wddm/src/vblank_chain.rs")
         self.vblank = _normalized(self.vblank_raw)
-        self.dxgk = _normalized(_read("kernel-wddm/src/dxgk.rs"))
+        self.dxgk = _normalized(_read_dxgk_logical())
         self.ampere = _normalized(
             _read("kernel-wddm/src/gsp_session/ampere.rs")
         )
@@ -297,7 +305,7 @@ class NotifierBindSeatTests(unittest.TestCase):
     def test_tdr_release_seats_run_at_passive_after_the_clear(self) -> None:
         # Reset/RestartFromTimeout are PASSIVE_LEVEL [D] (raw doc pin);
         # each clears under the lock first, then releases at PASSIVE.
-        raw = _read("kernel-wddm/src/dxgk.rs")
+        raw = _read_dxgk_logical()
         for fn_name, clear_tok in (
             ("dxgk_ddi_reset_from_timeout", "vblank_chain::tdr_reset("),
             ("dxgk_ddi_restart_from_timeout", "vblank_chain::restart_after_tdr("),
