@@ -51,7 +51,7 @@ src/nvidia/src/gpu/telemetry_snapshot_codec/snapshot_payload.rs	src/nvidia/src/g
 src/nvidia/src/gpu/vidmm_model.rs	src/nvidia/src/gpu/vidmm_model.rs	src/nvidia/src/gpu/vidmm_model/constants.rs,src/nvidia/src/gpu/vidmm_model/types.rs,src/nvidia/src/gpu/vidmm_model/allocator.rs,src/nvidia/src/gpu/vidmm_model/paging.rs,src/nvidia/src/gpu/vidmm_model/model.rs,src/nvidia/src/gpu/vidmm_model/translate.rs
 src/nvidia/src/gpu/vram_vaspace_model/tests.rs	src/nvidia/src/gpu/vram_vaspace_model/tests.rs
 src/nvidia/src/optin_state.rs	src/nvidia/src/optin_state.rs
-src/nvidia/src/rmapi/controls.rs	src/nvidia/src/rmapi/controls.rs
+src/nvidia/src/rmapi/controls.rs	src/nvidia/src/rmapi/controls.rs	src/nvidia/src/rmapi/controls/cmd.rs,src/nvidia/src/rmapi/controls/constants.rs,src/nvidia/src/rmapi/controls/chip_specs.rs,src/nvidia/src/rmapi/controls/handlers.rs,src/nvidia/src/rmapi/controls/dispatch.rs
 src/nvidia/src/rmapi/mod.rs	src/nvidia/src/rmapi/mod.rs
 src/nvidia/tests/fuzz_coverage_closers.rs	src/nvidia/tests/fuzz_coverage_closers.rs
 src/nvidia/tests/fuzz_models.rs	src/nvidia/tests/fuzz_models.rs

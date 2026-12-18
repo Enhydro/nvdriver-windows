@@ -90,6 +90,19 @@ def discover_modules(base: Path, registry=None) -> List[Dict[str, object]]:
                 # before the ``<name>.rs`` file, so order is not safe).
                 companions.append(path)
                 continue
+            if path.name.endswith("_tests.rs"):
+                # Named sibling test module (e.g. ``controls/chip_specs_tests.rs``)
+                # is a test-only companion of its owning module file; fold it
+                # into that row instead of creating a production module row.
+                module_dir = path.parent
+                owner = None
+                for candidate in (module_dir.with_suffix(".rs"), module_dir / "mod.rs"):
+                    if candidate.is_file():
+                        owner = candidate
+                        break
+                if owner is not None:
+                    sibling_companions.append((path, owner))
+                    continue
             if "tests" in parts[:-1]:
                 # Sibling test module under ``<name>/tests/**/*.rs``:
                 # test-only code, not a production module row. Fold it back
