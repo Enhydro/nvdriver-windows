@@ -152,6 +152,11 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/GA104_PROBE_PACK_SPEC.md](docs/GA104_PROBE_PACK_SPEC.md) — minimal read-only GA104 probe pack design for seven OPEN items (PRESENT_COUNT, UPDATE ordering, arm-time address, RAMHT/ctxdma bind, ReBAR, PDISP-vs-leaf6, timer vector): exact reads, decision tables, B CLEAR + approval gating. Design only `[A]`, nothing runs.
 - [docs/FRAME_PACING_WIRING.md](docs/FRAME_PACING_WIRING.md) — frame-pacing wiring record (P1–P8): offline `PacingSeat` shadow seats in `kernel-wddm/src/dxgk/kmdod/pacing.rs`, frozen caps, and hardware-vblank-only completion feed; never changes an `NTSTATUS`, caps field, or flip-chain decision. Static `[A]`, host tests `[V]` only, not GPU/VM-verified.
 - [docs/S2_STEPS23_STAGE.md](docs/S2_STEPS23_STAGE.md) — S2 steps 2–3 real capability ops per-stage approval text: deny-default capability implementation and M1 teardown seat behind the `consult_gate6(StaticScanout)` deny; nothing enables any hardware operation and the enabling commit is separate. `[A]`.
+- [docs/REFACTOR3_CORE_SPLIT_PLAN.md](docs/REFACTOR3_CORE_SPLIT_PLAN.md) — `nv-win-core`/`nv-win-abi` file-split plan behind facades. Plan `[A]`, not GPU-verified.
+- [docs/SOURCE_PIN_REGISTRY.md](docs/SOURCE_PIN_REGISTRY.md) — shared source-pin logical source registry (`tools/source_pin_registry.tsv`) used by the refactor lanes. `[A]`.
+- [docs/REFACTOR2_KMD_SPLIT_PLAN.md](docs/REFACTOR2_KMD_SPLIT_PLAN.md) — `kernel-wddm` non-`dxgk` split plan, invariance checker, and registry routing. Plan `[A]`, not GPU-verified.
+- [docs/DXGK_SPLIT_PLAN.md](docs/DXGK_SPLIT_PLAN.md) — `dxgk.rs` portion split plan behind the facade. Plan `[A]`, not GPU-verified.
+- [docs/REFACTOR4_UMD_TESTS_SPLIT_PLAN.md](docs/REFACTOR4_UMD_TESTS_SPLIT_PLAN.md) — UMD/CPL/oversized-test split plan and composition inventory. Plan `[A]`, not GPU-verified.
 
 ---
 
