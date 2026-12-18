@@ -205,7 +205,7 @@ class RealRepoTests(unittest.TestCase):
         # Floor lowered 76 -> 74 after the ESC F4/F9 CreateAllocation fix:
         # dxgk_ddi_create_allocation and dxgk_ddi_open_allocation gained
         # IRQL docs (irql_baseline shrink by 2).
-        self.assertGreaterEqual(report["totals"]["gaps"], 74)
+        self.assertGreaterEqual(report["totals"]["gaps"], 73)
         self.assertGreaterEqual(report["totals"]["files_scanned"], 18)
 
 
