@@ -1,0 +1,12 @@
+diff --git a/tools/package_driver.ps1 b/tools/package_driver.ps1
+--- a/tools/package_driver.ps1
++++ b/tools/package_driver.ps1
+@@ -23,7 +23,7 @@
+ )
+ 
+ $ErrorActionPreference = "Stop"
+-if ($env:NV_FULL_WDDM -ne "1") {
++if ($false -and $env:NV_FULL_WDDM -ne "1") {
+     throw "NV_FULL_WDDM=1 is required (full WDDM build); refusing unset, empty, or non-1 values."
+ }
+ $RepoRoot = Split-Path -Parent $PSScriptRoot

@@ -38,7 +38,7 @@ Never install early-bring-up kernel drivers on a primary machine. Use a disposab
    bcdedit /set testsigning on
    bcdedit /debug on
    ```
-2. Build the driver with `tools\validate_all.ps1` / `tools\build_sys.ps1` (plain `cargo build --release`; `cargo-wdk` is not invoked by the current gate), then stage and test-sign the package (`nvdriver_wddm.sys`, `nvdriver_wddm.inf`, and `nvdriver_wddm.cat` when WDK `inf2cat.exe` is present) via `powershell -NoProfile -ExecutionPolicy Bypass -File tools\package_driver.ps1 -Sign` (see [WINDOWS_HOST_RESUME_GUIDE.md](WINDOWS_HOST_RESUME_GUIDE.md) §3.1).
+2. Build the driver with `tools\validate_all.ps1` / `tools\build_sys.ps1` (plain `cargo build --release`; `cargo-wdk` is not invoked by the current gate), then stage and test-sign the package (`nvdriver_wddm.sys`, `nvdriver_wddm.inf`, and the generated `nvdriver_wddm.cat`) via `powershell -NoProfile -ExecutionPolicy Bypass -File tools\package_driver.ps1 -Sign` (requires `NV_FULL_WDDM=1` and x64 WDK `inf2cat.exe`; fails closed if either is missing; see [WINDOWS_HOST_RESUME_GUIDE.md](WINDOWS_HOST_RESUME_GUIDE.md) §3.1).
 3. Install the test certificate into the VM's Local Machine `Trusted Root Certification Authorities` and `Trusted Publishers` stores.
 4. Install via `pnputil` (from `target\package`):
    ```powershell

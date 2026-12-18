@@ -1,0 +1,4 @@
+# B3 C2 pin: package_driver.ps1 must fail closed unless NV_FULL_WDDM is exactly 1.
+# Owning suite: python3 tests/parity/test_package_driver_failclosed.py
+suite=python3 tests/parity/test_package_driver_failclosed.py
+expect=KILLED

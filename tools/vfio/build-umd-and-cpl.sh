@@ -94,6 +94,7 @@ PS_SCRIPT=$(cat <<'PS'
 $ErrorActionPreference = 'Continue'
 $env:Path = 'C:\Users\Makin\AppData\Local\Programs\Python\Python312;C:\Program Files\LLVM\bin;' + "$env:USERPROFILE\.cargo\bin;" + $env:Path
 Set-Location C:\src\nvdriver-windows
+$env:NV_FULL_WDDM = '1'
 
 # tar keeps the host mtimes; force "now" so cargo rebuilds the synced sources.
 $now = Get-Date

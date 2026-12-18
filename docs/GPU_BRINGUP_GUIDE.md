@@ -56,7 +56,7 @@ Contributors setting up a fresh Windows 11 VFIO VM frequently hit these four pla
      ```
 4. **Self-signed test certificate `Access denied (0x80090010 NTE_PERM)`:**
    - Creating a code-signing cert in `Cert:\CurrentUser\My` can fail with `NTE_PERM` in elevated/non-interactive PowerShell sessions.
-   - Use [`tools/package_driver.ps1 -Sign`](../tools/package_driver.ps1), which creates the test certificate in `Cert:\LocalMachine\My` (`-KeyExportPolicy Exportable`), exports `target\package\nvdriver_wddm_test.cer`, and signs the staged `.sys` and, when generated, the `.cat` via `signtool sign /sm`, then trust the cert in the VM:
+   - Use [`tools/package_driver.ps1 -Sign`](../tools/package_driver.ps1), which creates the test certificate in `Cert:\LocalMachine\My` (`-KeyExportPolicy Exportable`), exports `target\package\nvdriver_wddm_test.cer`, and signs the staged `.sys` and the generated `.cat` via `signtool sign /sm` (throwing if `nvdriver_wddm.cat` was not produced), then trust the cert in the VM:
      ```powershell
      powershell -NoProfile -ExecutionPolicy Bypass -File tools\package_driver.ps1 -Sign
      Import-Certificate -FilePath target\package\nvdriver_wddm_test.cer -CertStoreLocation Cert:\LocalMachine\Root

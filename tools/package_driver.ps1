@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
-    Stages a clean-room Windows driver package (nvdriver_wddm.sys + nvdriver_wddm.inf)
-    and optionally generates the catalog (.cat) and test-signs it when WDK inf2cat.exe
-    and signtool.exe are installed.
+    Stages a clean-room Windows driver package (nvdriver_wddm.sys + nvdriver_wddm.inf),
+    generates nvdriver_wddm.cat with x64 WDK inf2cat.exe, and test-signs with
+    signtool.exe when -Sign is set.
 
 .DESCRIPTION
     NEVER modifies host bcdedit, NEVER installs or loads the driver onto the host OS.
@@ -23,6 +23,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($env:NV_FULL_WDDM -ne "1") {
+    throw "NV_FULL_WDDM=1 is required (full WDDM build); refusing unset, empty, or non-1 values."
+}
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
     $OutDir = Join-Path $RepoRoot "target\package"
@@ -146,20 +149,24 @@ Get-FileHash (Join-Path $OutDir "nvdriver_wddm.sys") -Algorithm SHA256 | Format-
 Invoke-OptionalInfVerif $StagedInf
 
 $Inf2Cat = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter "inf2cat.exe" -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -match "x64" } |
     Select-Object -First 1 -ExpandProperty FullName
 $SignTool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
     Where-Object { $_.FullName -match "x64" } |
     Select-Object -First 1 -ExpandProperty FullName
 
-if ($Inf2Cat) {
-    Write-Host "Running inf2cat: $Inf2Cat"
-    & $Inf2Cat /driver:$OutDir /os:10_VB_X64 /verbose
-    if ($LASTEXITCODE -ne 0) { throw "inf2cat failed ($LASTEXITCODE)" }
-} else {
-    Write-Warning "WDK inf2cat.exe not found (install WDK 10.0.26100.0 to generate nvdriver_wddm.cat)."
+if (-not $Inf2Cat) {
+    throw "x64 WDK inf2cat.exe not found under Windows Kits."
 }
+Write-Host "Running inf2cat: $Inf2Cat"
+& $Inf2Cat /driver:$OutDir /os:10_VB_X64 /verbose
+if ($LASTEXITCODE -ne 0) { throw "inf2cat failed ($LASTEXITCODE)" }
 
 if ($Sign) {
+    $CatPath = Join-Path $OutDir "nvdriver_wddm.cat"
+    if (-not (Test-Path $CatPath)) {
+        throw "Missing $CatPath. inf2cat did not produce the catalog required by -Sign."
+    }
     if (-not $SignTool) {
         throw "signtool.exe not found under Windows Kits."
     }
@@ -172,9 +179,7 @@ if ($Sign) {
     }
     $CerPath = Join-Path $OutDir "nvdriver_wddm_test.cer"
     Export-Certificate -Cert $Cert -FilePath $CerPath -Force | Out-Null
-    $Targets = @((Join-Path $OutDir "nvdriver_wddm.sys"))
-    $CatPath = Join-Path $OutDir "nvdriver_wddm.cat"
-    if (Test-Path $CatPath) { $Targets += $CatPath }
+    $Targets = @((Join-Path $OutDir "nvdriver_wddm.sys"), $CatPath)
     if ($IncludeCpl) { $Targets += (Join-Path $OutDir "nvdriver-cpl.exe") }
     if ($IncludeUmd) { $Targets += (Join-Path $OutDir "nvdriver_umd64.dll") }
     foreach ($t in $Targets) {
