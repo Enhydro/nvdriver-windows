@@ -2,28 +2,30 @@
 
 **Status: STEP 1 PLAN ONLY — B accepted "a plan" at `d37af48c` / tree
 `25d9b899`; the `AGENTS.md` pointer was removed in `f31026a6` / tree
-`aad2afe8` (orchestrator adds pointers at landing) and B recorded that tip as
-current. REFACTOR-3's shared source-pin registry is now accepted at
-`c799db14` / tree `f437903f` (`docs/SOURCE_PIN_REGISTRY.md`); this revision
-records the required registry wiring for `gate5_review.rs` (B confirmed the
-wiring and 16 pin paths check out) and the two B-confirmed
-coverage-tooling defects (see §4.2/§4.5), which are now **resolved by B's
-acceptance of REFACTOR-3's host-only tool fix `f3af97bb`**: registered
-`tests.rs` companion portions fold into the owning module unit-test count,
-and registered test portions inherit their facade's fuzz/differential
-classification independent of chunk stem. R4 did not edit the coverage tool
-or baseline and will not edit them. STEP 2 (mechanical code moves) remains
-**BLOCKED** until the compose base (including FIX-2 frame fix, ESC-A F4/F9,
-IMPL-2, hygiene lanes, accepted registry `c799db14` and accepted tool fix
-`f3af97bb`) lands and A sends its SHA. No code moves have been made.
+`aad2afe8` (orchestrator adds pointers at landing). Official compose base is
+now `5c49ec5b` / tree `726b60bc` (Linux + full-WDDM Windows gates accepted),
+composing FIX-2, ESC-A F4/F9, IMPL-2, PS5.1 and hygiene lanes; this revision
+re-baselines the plan inventory against that base (§1.2/§4.4/§7). REFACTOR-3
+is rebasing its accepted source-pin registry (`c799db14` + docs `01fdaf04` +
+coverage-tool fix `f3af97bb`) onto `5c49ec5b` first; R4 waits for A's
+forwarded R3 tip, then rebases `wt/refactor4-umd-tests` (plan `ae9753d3`)
+onto that tip before any code moves. The registry wiring for `gate5_review`
+and 16 pin paths check out, and the two coverage-tooling defects are
+resolved by `f3af97bb`; R4 never edits the coverage tool or baseline. STEP 2
+(mechanical code moves) remains **BLOCKED** until the R3 rebase tip is
+forwarded and the branch is rebased. No code moves have been made.
 
-- **Base:** `28381753` (`composition: generator regen after FLIP-5 merge [V]`).
+- **Official compose base:** `5c49ec5b8b3f47e7f320d38bb1bd602464818dad`
+  / tree `726b60bcb474ed0cd9f7046d2b1cefcfd4eb79f7`.
+- **Plan inventory baseline:** measured at `28381753` and re-verified
+  unchanged for all 21 scoped files at official base `5c49ec5b`.
 - **Worktree / branch:** `/home/pepe/nvdriver-wt/refactor4-umd-tests` on
-  `wt/refactor4-umd-tests`.
+  `wt/refactor4-umd-tests` (still plan tip `ae9753d3` until the forwarded R3
+  rebase tip is rebased onto).
 - **Evidence:** `[A]` static inventory and structural inspection only. No
   code, tests, VM, or hardware were run for this plan. All line numbers refer
-  to base `28381753` and will be re-measured after the pre-refactor lanes are
-  composed.
+  to `28381753` and were re-verified unchanged at `5c49ec5b`; re-measure
+  again after rebasing onto the R3 rebase tip.
 
 ## 1. Scope and invariants
 
@@ -82,6 +84,30 @@ Separate test companions already exist and stay at their current paths:
 the split threshold; if a production split needs an import adjustment there,
 only the import line changes.
 
+**Re-baseline at official base `5c49ec5b` / tree `726b60bc` (host-only check):**
+all 21 scoped files in the table above have identical line counts, test
+counts, and ignored counts between `28381753` and `5c49ec5b`, so the table is
+valid unchanged. Composition deltas outside R4 scope that the plan records
+without touching them:
+
+- `src/nvidia/tests/fuzz_hw_queue_ddi.rs` is new (59 lines, 2 tests) and is
+  registered in `tools/run_fuzz_suite.sh` in both the echo list and the
+  `nv-win-core` cargo `--test fuzz_hw_queue_ddi` list (at `5c49ec5b`). R4
+  leaves the script and that top-level suite untouched.
+- ESC-A expanded `src/nvidia/tests/escape_security.rs` to 15 tests; IMPL-2
+  added `src/nvidia/src/gpu/hw_queue_model/ddi_signal.rs` and
+  `ddi_signal/tests.rs` (3 tests) plus `src/nvidia/tests/fuzz_hw_queue_ddi.rs`
+  (2 tests). None are in R4's split scope.
+- `umd/nvdriver-umd/Cargo.toml` gained the `license = "MIT"` line; no other
+  UMD source changed.
+- Baselines at `5c49ec5b`: `tools/irql_baseline.json` gaps 76 → 73 and
+  `tools/capture_readiness_baseline.json` gaps 16 → 11; `tools/test_coverage_baseline.json`
+  remains 5 modules and `tools/display_test_coverage_baseline.json` remains 0
+  gaps. R4 treats all baselines as shrink-only and never hand-edits them.
+- Base `docs/` generated artifacts were already refreshed by composition
+  (e.g. `docs/TEST_COVERAGE_MATRIX.md`, `docs/DISPLAY_TEST_COVERAGE_AUDIT.md`);
+  R4 does no per-lane generated-doc regen (§4.4).
+
 ### 1.3 Hard invariants
 
 - **Pure moves / pure splits.** No logic, signature, return type, error
@@ -106,10 +132,10 @@ only the import line changes.
 - **Baselines shrink-only.** `tools/test_coverage_baseline.json`,
   `tools/display_test_coverage_baseline.json`, `tools/panic_sites_baseline.json`,
   and all kernel/audit baselines are untouched in split commits. No hand edits
-  to generated docs; one final generator-only regen commit runs after all
-  moves.
+  or per-lane regen of generated docs; Helper 1 runs the single generator-only
+  regen at landing (§4.4).
 - **Never push, stash, gc, or prune.** Heavy builds go through
-  `flock ~/.cache/nvdriver-heavy.lock nice -n 19 env CARGO_BUILD_JOBS=4 NVDRIVER_OFFLINE_PARITY_RUNNER=1 CARGO_TARGET_DIR=<isolated> ...`.
+  `TMPDIR=/home/pepe/.cache/tmp-gate flock ~/.cache/nvdriver-heavy.lock nice -n 19 env CARGO_BUILD_JOBS=4 NVDRIVER_OFFLINE_PARITY_RUNNER=1 CARGO_TARGET_DIR=<isolated> ...`.
 
 ## 2. Split mechanics: facades and test includes
 
@@ -522,15 +548,18 @@ module path (`cli::tests::*`, `page_model::tests::*`, `gui::tests::*`) and all
 
 - `tools/run_fuzz_suite.sh` is **not edited**. The `--test` targets stay
   `fuzz_models`, `fuzz_coverage_closers`, and `fuzz_cmdstream`; all three
-  facade/root files keep their exact filenames and test binary stems.
+  facade/root files keep their exact filenames and test binary stems. The
+  base composition already added the non-R4 `fuzz_hw_queue_ddi` registration
+  in both lists; R4 leaves it untouched.
 - `tests/parity/test_run_fuzz_suite_script.py` globs only top-level
   `*.rs` files under `src/nvidia/tests`, `src/common/abi/tests`, and
   `umd/nvdriver-umd/tests`. New chunk files live in subdirectories
   (`fuzz_models/*.rs`, `fuzz_coverage_closers/*.rs`, `fuzz_cmdstream/*.rs`),
   so no new unregistered top-level suite appears and the `--test fuzz_*`
-  parity pins remain satisfied. `--test fuzz_cmdstream` remains in the
-  script's UMD command line.
-- Runner output and release test execution stay the same 3 targets; the
+  parity pins remain satisfied (including the base-registered
+  `fuzz_hw_queue_ddi`). `--test fuzz_cmdstream` remains in the script's UMD
+  command line.
+- Runner output and release test execution stay the same 3 R4 targets; the
   reported test names remain the 66 + 32 + 15 names because of `include!`.
 
 ### 4.2 Test-coverage matrix and `test_coverage_baseline.json`
@@ -573,9 +602,9 @@ module path (`cli::tests::*`, `page_model::tests::*`, `gui::tests::*`) and all
   (`rglob("*.rs")`), so `backend.rs`'s escape invocations moving to
   `backend/win.rs` remain counted; `cpl_invokes`, `fully_covered`, and gap
   classifications are unchanged. `tests/parity/test_audit_cpl_abi.py` keeps
-  passing. Generated `docs/CPL_ABI_COVERAGE.md` line references will shift
-  and must be regenerated only by `tools/audit_cpl_abi.py` in the final
-  regen commit.
+  passing. Generated `docs/CPL_ABI_COVERAGE.md` line references will shift;
+  R4 reports the expected diff for Helper 1's single landing regen and never
+  edits generated docs itself (§4.4).
 - `tools/audit_panic_sites.py` scans `apps/nvdriver-cpl/src` (and the
   ABI/kernel roots) with file+kind+normalized-text keys. Pure moves preserve
   the zero-site baseline; the split commits must run
@@ -593,28 +622,28 @@ module path (`cli::tests::*`, `page_model::tests::*`, `gui::tests::*`) and all
   composition. `tools/unsafe_safety_baseline.json` is kernel-`unsafe` only;
   `refexec`/CPL have no `unsafe` additions.
 
-### 4.4 Generated docs and one final regen
+### 4.4 Generated docs: no per-lane regen (Helper 1 does one at landing)
 
-No split commit edits any generated doc. After all moves are green, a single
-final regen commit runs the registered generators for every doc whose output
-changes (at minimum `audit_cpl_abi.py --markdown docs/CPL_ABI_COVERAGE.md`,
-and the freshness set checked by
-`python3 tools/audit_generated_docs_fresh.py --root . --json`), plus a
-generator-consistency check for `docs/TEST_COVERAGE_MATRIX.md` and
-`docs/DISPLAY_TEST_COVERAGE_AUDIT.md`. If the repo convention records the
-regen in the non-generated `docs/GENERATED_DOCS_REFRESH.md` log, that log
-entry is added in the same final commit; no generated doc is hand-edited and
-no baseline JSON is hand-edited. Expected generated diffs are CPL ABI line
-references only (plus possibly test-corpus file lists if any generated table
-exposes them); counts must remain identical.
+Per A's STEP-2 instruction, R4 runs **no generated-doc regen commit** and its
+split commits do not edit any generated doc or baseline JSON. Helper 1 runs
+the single generator-only regeneration at landing. R4 reports the expected
+generated-doc impact to A/Helper 1 after verification: `docs/CPL_ABI_COVERAGE.md`
+line references shift because `backend.rs`/`backend/win.rs` move, and test
+coverage/wiring tables may shift only if line-ref or file-list output
+changes; counts must remain identical. Audit tools are run for their
+non-generated verdicts, but generated-docs freshness may show line-reference
+staleness on the branch until landing; it is recorded for Helper 1 and not
+fixed locally.
 
 ### 4.5 Shared source-pin registry (accepted `c799db14` / tree `f437903f`)
 
 Authority: `docs/SOURCE_PIN_REGISTRY.md`, `tools/source_pin_registry.tsv`,
 `tools/source_pin_registry.py`, and `src/nvidia/tests/support/source_pins.rs`
 from REFACTOR-3's accepted commit `c799db14` / tree `f437903f`. REFACTOR-4
-must not invent a separate scheme. This worktree is still at base `28381753`
-without those files; they arrive with the new base A sends.
+must not invent a separate scheme. Official base `5c49ec5b` does not yet
+include these files; REFACTOR-3 is rebasing `c799db14` + docs `01fdaf04` +
+fix `f3af97bb` onto `5c49ec5b` first and will report a tip. They arrive when
+R4 rebases `wt/refactor4-umd-tests` onto that forwarded tip.
 
 **Pre-registered R4 rows (third column empty at registry commit; R4 fills it
 per split commit in deterministic logical/include order):**
@@ -680,22 +709,24 @@ wiring.
 (facade+portions) for registered production splits. `refexec` and CPL are
 not under `src/nvidia/src`/`tests` scan roots for those tools; the only
 core-src split in this lane is the `vram_vaspace_model` test companion
-covered by the mismatch above. Final generated docs still come only from a
-single generator regen commit after all moves and the R3 fix/ruling.
+covered by the mismatch above. Per §4.4 there is no per-lane generated-doc
+regen; Helper 1 runs the single generator-only regeneration at landing.
 
 ## 5. Mechanical STEP 2 commit sequence (not started)
 
-Only after the accepted plan's preconditions are composed and A sends the new
-base SHA:
+Only after A forwards REFACTOR-3's rebased registry tip on official base
+`5c49ec5b` (tree `726b60bc`) and R4 rebases `wt/refactor4-umd-tests` (plan
+`ae9753d3`) onto that tip:
 
-1. Rebase/copy the plan onto the composed base (must include R3 tip
-   `f3af97bb`/tree `df213480` = registry `c799db14` + docs `01fdaf04` + fix
-   `f3af97bb`); re-run the inventory line check and update line ranges in
-   execution notes if the composed base shifted them (no code logic edits).
-   Confirm the composed base includes accepted R3 fixes
-   `c799db14` (registry) and `f3af97bb` (companion/fuzz coverage
-   classification) before touching `vram_vaspace_model/tests.rs` or test
-   chunks.
+1. Rebase `wt/refactor4-umd-tests` plan commits onto the forwarded R3 tip
+   (which must include registry `c799db14` + docs `01fdaf04` + fix
+   `f3af97bb` rebased onto `5c49ec5b`); do not rewrite shared branches.
+   Re-run the inventory line check against `5c49ec5b` and update execution
+   notes for any drift (no code logic edits). Confirm the rebased base
+   includes accepted R3 fixes `c799db14` (registry) and `f3af97bb`
+   (companion/fuzz coverage classification) before touching
+   `vram_vaspace_model/tests.rs` or test chunks. The plan inventory was
+   re-verified unchanged for all 21 scoped files at `5c49ec5b` in §1.2.
 2. **UMD refexec production** — facade + 10 child modules; add production
    child paths to `umd/nvdriver-umd/src/refexec.rs` row in
    `tools/source_pin_registry.tsv`; run registry `--check --json`, `refexec`
@@ -726,13 +757,21 @@ base SHA:
 10. **CPL test monoliths** — `cli/tests.rs`, `page_model/tests.rs`,
     `gui/tests.rs` chunks; counts 27/13/13 and names unchanged.
 11. **Verification sweep** — all gates in section 6, name-list diff comparison,
-    panic/coverage/ABI/freshness audits.
-12. **One generator-only regen commit** — only generated docs that changed,
-    via their scripts; no baseline edits.
+    panic/coverage/ABI audits, runner/parity pins, and report the
+    generated-doc impact to A/Helper 1. **No per-lane doc regen commit**;
+    Helper 1 does ONE generator-only regen at landing (§4.4).
+12. Report after each batch with commit/tree, registry `--check`, test
+    name/count preservation, parity/fuzz pins, coverage new=0, panic strict 0
+    on production code, fmt×2, clippy `-D warnings`, and tests.
 
-Each commit is a coherent mechanical slice (facade + its children + import
-fixes) that compiles and tests green before the next; do not mix semantic
-changes or generated docs into move commits.
+Each commit is a small coherent mechanical slice (facade + its children +
+import fixes; one file/family per batch: refexec production then tests,
+fuzz_cmdstream, CPL ≥400-line files, fuzz_models, fuzz_coverage_closers,
+gate5_review via source_pins, vram tests) that includes its registry portion
+paths and `source_pin_registry.py --check --json`, compiles and tests green
+before the next, and reports after the batch. Do not mix semantic changes,
+generated docs, or baseline edits into move commits; never push, no
+stash/gc/prune.
 
 ## 6. Verification gates for STEP 2
 
@@ -773,34 +812,54 @@ hardware is involved.
   `cargo test -p nv-win-core --test source_pin_registry`) once the new base
   includes the accepted registry.
 - **Offline audits:** `python3 tools/audit_test_coverage_matrix.py --baseline
-  tools/test_coverage_baseline.json`, `python3 tools/audit_display_test_coverage.py
-  --baseline tools/display_test_coverage_baseline.json`,
-  `python3 tools/audit_cpl_abi.py`, `python3 tools/audit_panic_sites.py
-  --baseline tools/panic_sites_baseline.json`, `python3 tools/audit_docs_metadata.py
-  --strict`, `python3 tools/check_docs_links.py`, parity suite
+  tools/test_coverage_baseline.json` (new=0), `python3 tools/audit_display_test_coverage.py
+  --baseline tools/display_test_coverage_baseline.json` (new=0),
+  `python3 tools/audit_panic_sites.py --baseline tools/panic_sites_baseline.json`
+  (strict 0 new on production code), `python3 tools/audit_cpl_abi.py`,
+  `python3 tools/audit_docs_metadata.py --strict`,
+  `python3 tools/check_docs_links.py`, runner/parity pins
+  (`bash -n tools/run_fuzz_suite.sh`,
+  `tests/parity/test_run_fuzz_suite_script.py`,
+  `tests/parity/test_source_pin_registry.py`), parity suite
   `python3 tools/run_parity_tests.py` (or unittest discover), and the full
-  offline scorecard with generated-docs freshness after the final regen.
-  Record outcomes as `[V]` offline evidence only.
+  offline scorecard for non-generated gates. Because R4 does no per-lane
+  generated-doc regen (§4.4), generated-docs freshness may show expected
+  line-reference staleness on the branch; record it and report to
+  A/Helper 1 without editing generated docs. Record outcomes as `[V]`
+  offline evidence only.
 - **Heavy commands** are wrapped as
-  `flock ~/.cache/nvdriver-heavy.lock nice -n 19 env CARGO_BUILD_JOBS=4 NVDRIVER_OFFLINE_PARITY_RUNNER=1 CARGO_TARGET_DIR=/home/pepe/nvdriver-wt/.target-refactor4-umd-tests <command>`.
+  `TMPDIR=/home/pepe/.cache/tmp-gate flock ~/.cache/nvdriver-heavy.lock nice -n 19 env CARGO_BUILD_JOBS=4 NVDRIVER_OFFLINE_PARITY_RUNNER=1 CARGO_TARGET_DIR=/home/pepe/nvdriver-wt/.target-refactor4-umd-tests <command>`.
 
-## 7. Conflict map vs in-flight lanes (observed 2026-12-17)
+## 7. Conflict map vs in-flight lanes
+
+**Composition status at official base `5c49ec5b` / tree `726b60bc`:** the base
+composes the FIX-2 frame fix (`d5f7202f`/`67d85ffe`/`dd8a3030`), ESC-A F4/F9
+(`166daa3c`/`ee8e9c15`), IMPL-2 hwqueue (`ac8e238d`), PS5.1 validate fix
+(`6e501f59`) and Standards hygiene/licensing/docs/verification commits. The
+rows below are historical observations from `28381753` plus current rules;
+those lanes are no longer pre-STEP-2 blockers. The remaining pre-STEP-2
+coordination is: REFACTOR-3 is rebasing accepted registry `c799db14` + docs
+`01fdaf04` + fix `f3af97bb` onto `5c49ec5b` and will report a tip; R4 waits
+for A's forwarded tip, then rebases `wt/refactor4-umd-tests` (plan
+`ae9753d3`) onto it before starting §5. REFACTOR-1/2 registry portion rules
+remain for their own split lanes.
 
 | Lane | Observed branch / worktree / tip | Files it touches | Overlap with REFACTOR-4 | Rule / order |
 |---|---|---|---|---|
-| **FIX-2 frame fix** | `wt/driverentry-stack-fix` at `28381753` (dirty: `kernel-wddm/src/display_state.rs`, `dxgk/kmdod/vidpn.rs`, `vblank_chain.rs`, `src/nvidia/src/gpu/display/{dcb,mod,mode_list,modeset_matrix_model}.rs`, `rmapi/mod.rs`, `wddm_state.rs`); separate dirty `wt/fix2-hvci-stack` has the same theme plus `dxgk.rs`/`umd_submit_valid.rs` and untracked `size_probe.rs` | KMD init/display inline-frame fixes, maybe stack audit tool | No direct scoped file overlap. Indirect: `gate5_review.rs` reads logical sources (`kernel-wddm/src/dxgk.rs`, `vblank_chain.rs`, etc.) through `source_pins::source`; FIX-2 edits `vblank_chain.rs`; REFACTOR-3 also owns `rmapi/mod.rs` and display core files; shared generated docs | **Compose before REFACTOR-4 STEP 2.** Rebase plan line ranges after compose; run registry `--check`, gate5_review + full tests; resolve any source-pin text changes in FIX-2/composition, not by weakening pins. |
-| **ESC-A F4/F9** | `fix/esc-f4-f9-composition` in `/home/pepe/nvdriver-wt/esc-f4f9-composition`, tip `166daa3c` (clean) | `kernel-wddm/src/dxgk.rs`, `src/nvidia/src/gpu/umd_submit_valid.rs`, `wddm_state.rs`, `src/nvidia/tests/escape_security.rs`, generated docs, capture/IRQL baselines and parity pins | No direct scoped file overlap. `fuzz_coverage_closers.rs` contains `fuzz_umd_submit_valid_bytes_and_state` (calls public model); older escape branches also touched `fuzz_models.rs::fuzz_gsp_pointer_controls`, but this composition tip does not | **Compose before STEP 2.** Keep escape test changes out of our split; if an ESC-A rebase later touches `fuzz_models.rs`, only the `fuzz_models/fuzz_fence_fifo_hardware_gsp.rs` portion is conflicted; re-apply their oracle assertion verbatim, never hand-merge into moved chunks. |
-| **IMPL-2 hwqueue honest** | `wt/impl2-hwq-2838` at `ac8e238d` (clean) | `kernel-wddm/src/dxgk.rs`, `src/nvidia/src/gpu/hw_queue_model.rs`, new `hw_queue_model/ddi_signal.rs` + tests, `wddm_state.rs`, new `src/nvidia/tests/fuzz_hw_queue_ddi.rs`, generated docs, `irql_baseline.json` | No direct scoped file overlap. `fuzz_models.rs` has `fuzz_hw_queue_hostile_sequences` in `fuzz_models/fuzz_mst_nvml_hw_queue.rs`; new test file `fuzz_hw_queue_ddi.rs` is a new top-level fuzz suite outside this lane | **Compose before STEP 2.** Do not absorb `fuzz_hw_queue_ddi.rs` into our chunks; keep `docs/TEST_COVERAGE_MATRIX.md` regeneration after composition so both lanes' rows are current. |
-| **PS5.1 validate fix** | `wt/ps51-validate-fix` at `6e501f59` (clean) | `tools/build_sys.ps1`, `tools/validate_all.ps1` | None in source scope; validation gate tooling | Compose before final gate as required; use its PowerShell-safe commands when running the Windows gate. No file conflict. |
-| **REFACTOR-1 dxgk** | `wt/refactor1-dxgk` at `28381753` (clean, plan-only thread) | `kernel-wddm/src/dxgk.rs` + handler splits; fills `kernel-wddm/src/dxgk.rs` row portions in accepted registry using REFACTOR-3's API | No direct file overlap. `gate5_review` reads logical `kernel-wddm/src/dxgk.rs` through `source_pins::source`, so when REFACTOR-1 splits `dxgk.rs` its portions must be added to that pre-registered row (in logical order) and `source_pin_registry.py --check` must pass before refactor tests move; no separate pin scheme | Plan/execute REFACTOR-1 independently; add its `dxgk.rs` portions to the registry row in the move commit (do not make REFACTOR-4 search child files). Verify `gate5_review` needles unchanged after compose; REFACTOR-4 does not alter pins or assertions. |
+| **FIX-2 frame fix** | LANDED in official base `5c49ec5b`; historical worktree `wt/driverentry-stack-fix` at `28381753` (+ `wt/fix2-hvci-stack`) | KMD init/display inline-frame fixes, stack audit (`audit_kernel_stack_frames.py`) | No direct scoped file overlap. Indirect: `gate5_review.rs` reads logical sources (`kernel-wddm/src/dxgk.rs`, `vblank_chain.rs`, etc.) through `source_pins::source`; composition includes its edits | No pre-compose action left. After R3 rebase/R4 rebase, run registry `--check`, gate5_review + full tests; never weaken pins. |
+| **ESC-A F4/F9** | LANDED in official base `5c49ec5b` (composed from tip `166daa3c`); historical worktree `/home/pepe/nvdriver-wt/esc-f4f9-composition` | `kernel-wddm/src/dxgk.rs`, `src/nvidia/src/gpu/umd_submit_valid.rs`, `wddm_state.rs`, `src/nvidia/tests/escape_security.rs` (15 tests), capture/IRQL baselines reflected in base | No direct scoped file overlap. `fuzz_coverage_closers.rs` contains `fuzz_umd_submit_valid_bytes_and_state` (calls public model); base's escape_security.rs has 15 tests | No pre-compose action left. Keep escape test changes out of our split; if a later ESC-A change touches `fuzz_models.rs`, only the `fuzz_models/fuzz_fence_fifo_hardware_gsp.rs` portion is conflicted; never hand-merge into moved chunks. |
+| **IMPL-2 hwqueue honest** | LANDED in official base `5c49ec5b` (composed from `ac8e238d`); historical worktree `wt/impl2-hwq-2838` | `kernel-wddm/src/dxgk.rs`, `src/nvidia/src/gpu/hw_queue_model.rs`, `hw_queue_model/ddi_signal.rs` + 3 tests, `wddm_state.rs`, new `src/nvidia/tests/fuzz_hw_queue_ddi.rs` (2 tests), `irql_baseline.json`, existing `fuzz_hw_queue_ddi` registration in `tools/run_fuzz_suite.sh` | No direct scoped file overlap. `fuzz_models.rs` has `fuzz_hw_queue_hostile_sequences` in `fuzz_models/fuzz_mst_nvml_hw_queue.rs`; new test file `fuzz_hw_queue_ddi.rs` is a base-registered top-level fuzz suite outside this lane | No pre-compose action left. Do not absorb `fuzz_hw_queue_ddi.rs` or edit its runner registration; existing base generated docs already reflect its rows. |
+| **PS5.1 validate fix** | LANDED in official base `5c49ec5b` (composed from `6e501f59`) | `tools/build_sys.ps1`, `tools/validate_all.ps1` | None in source scope; validation gate tooling | No pre-compose action left; use the composed scripts for gates. |
+| **REFACTOR-1 dxgk** | `wt/refactor1-dxgk` at `28381753` (clean, plan-only thread) | `kernel-wddm/src/dxgk.rs` + handler splits; fills `kernel-wddm/src/dxgk.rs` row portions in accepted registry using REFACTOR-3's API | No direct file overlap. `gate5_review` reads logical `kernel-wddm/src/dxgk.rs` through `source_pins::source`, so when REFACTOR-1 splits `dxgk.rs` its portions must be added to that pre-registered row (in logical order) and `source_pin_registry.py --check` must pass before refactor tests move; no separate pin scheme | Plan/execute REFACTOR-1 independently; add its `dxgk.rs` portions to the registry row in the move commit (do not make REFACTOR-4 search child files). Verify `gate5_review` needles unchanged; REFACTOR-4 does not alter pins or assertions. |
 | **REFACTOR-2 kmd splits** | `wt/refactor2-kmd` at `28381753` (clean) | `hw_exec.rs`, `gsp_session.rs`, `gsp_session/ampere.rs`, `admin.rs`, `vblank_chain.rs`; each is pre-registered in `tools/source_pin_registry.tsv` (plus `gsp_session/ampere_s2_*` and `permit_io.rs` pins) | No direct file overlap. `gate5_review` reads logical sources for `ampere.rs`, `vblank_chain.rs`, `gsp_session.rs`, `ampere_s2_steps.rs`, `ampere_s2_teardown.rs`, `ampere_s2_dispatch.rs`, `permit_io.rs`; REFACTOR-2 must append its portion paths to each pre-registered row | Compose REFACTOR-2 after adding its portions to the registry rows and running `--check`; re-run `gate5_review` plus `test_s2_*` parity pins. No separate scheme; no facade-text pin workaround. |
-| **REFACTOR-3 core/ABI splits + registry** | `wt/refactor3-core` at accepted tip `f3af97bb` / tree `df21348027c94431865eaebaee694ff91a559820` (composes registry `c799db14`/tree `f437903f`, docs `01fdaf04`, and accepted coverage-tool fix `f3af97bb`); base still `28381753` | 9 production core/ABI files; owns `tools/source_pin_registry.tsv`, `tools/source_pin_registry.py`, `docs/SOURCE_PIN_REGISTRY.md`, `src/nvidia/tests/support/source_pins.rs`; audit tools wired to registry; R3 does not edit `gate5_review.rs` | No direct scoped file overlap; REFACTOR-4 owns `gate5_review.rs` wiring (B confirmed it and the 16 pin paths check out) and the six pre-registered R4 rows. Indirect: shared generated docs, docs pointers, and the two coverage-tooling defects (§4.2/§4.5) now resolved by accepted R3 fix `f3af97bb`. | **Compose R3 tip `f3af97bb` (registry `c799db14` + docs `01fdaf04` + fix `f3af97bb`) in the new base.** R4 wires `gate5_review.rs` via `#[path = "support/source_pins.rs"] mod source_pins;` + `source_pins::source("...")` (no separate scheme), adds R4 portion paths per split commit, runs `--check`. R4 does not edit coverage tools/baselines. R3 must not edit R4 test monoliths. Final generated-doc regen happens once after both lanes. |
-| **Standards code hygiene** (concurrent helper) | thread "Standards: code hygiene", 16 files under `kernel-wddm/src` and `src/nvidia/src`, comments/private names only | Comment/doc/private-name cleanup, possibly inside display/core files | No scoped test/UMD/CPL file expected; if it touches `vram_vaspace_model/*` or CPL/UMD, its edits land first | Compose before REFACTOR-4 STEP 2 (per orchestrator A/B order); private renames must list in the hygiene report; no public renames, so facade re-exports stay valid. |
+| **REFACTOR-3 core/ABI splits + registry** | `wt/refactor3-core` accepted tooling tip `f3af97bb` / tree `df21348027c94431865eaebaee694ff91a559820` on old base `28381753`; being rebased onto official base `5c49ec5b` (registry `c799db14` + docs `01fdaf04` + fix `f3af97bb`); A will forward new tip | 9 production core/ABI files; owns `tools/source_pin_registry.tsv`, `tools/source_pin_registry.py`, `docs/SOURCE_PIN_REGISTRY.md`, `src/nvidia/tests/support/source_pins.rs`; audit tools wired to registry; R3 does not edit `gate5_review.rs` | No direct scoped file overlap; REFACTOR-4 owns `gate5_review.rs` wiring (B confirmed it and the 16 pin paths check out) and the six pre-registered R4 rows. Indirect: shared generated docs, docs pointers, and coverage classification fixed by `f3af97bb`. | **WAIT for A-forwarded R3 rebased tip on `5c49ec5b`, then rebase `wt/refactor4-umd-tests` onto it before STARTING §5.** R4 wires `gate5_review.rs` via `#[path = "support/source_pins.rs"] mod source_pins;` + `source_pins::source("...")` (no separate scheme), adds R4 portion paths per split commit, runs `--check`. R4 does not edit coverage tools/baselines. R3 must not edit R4 test monoliths. No per-lane generated-doc regen; Helper 1 does one at landing. |
+| **Standards code hygiene** (concurrent helper) | LANDED in official base `5c49ec5b` (composed from `c5f00943`) | Comments/private names in KMD/core display files, licensing/docs commits | No scoped test/UMD/CPL file changed; no public renames | No pre-compose action left; facade re-exports unaffected. |
 
 General conflict rules:
 
 1. Never resolve a conflict by editing moved test logic or generated docs by
-   hand. Land semantic lanes first (FIX-2, ESC-A, IMPL-2, PS5.1, hygiene),
+   hand. FIX-2, ESC-A, IMPL-2, PS5.1 and Standards hygiene are composed in
+   official base `5c49ec5b`; wait for the R3 registry rebase tip on that base,
    then rebase this plan and re-run the mechanical split on the composed base.
 2. Per the B/A ruling, REFACTOR-3 owns the shared `include_str` pin registry
    and API; it is accepted at `c799db14` / tree `f437903f`. REFACTOR-4 wires
@@ -812,11 +871,12 @@ General conflict rules:
    compose base. R4 does not edit coverage tools/baselines; the `fuzz_` chunk
    names remain a harmless convention but are not relied on for correctness.
 3. Generated docs and docs pointers are conflict-prone shared surfaces; this
-   lane does not edit `AGENTS.md` (the orchestrator adds pointers at landing),
-   and the generator-only regen commit is last, after every in-flight and
-   refactor lane has landed.
+   lane does not edit `AGENTS.md` or any generated doc, performs no per-lane
+   doc regen, and reports generated-doc impact to A/Helper 1 (one regen at
+   landing).
 4. No lane pushes, stashes, or rewrites shared branches; all work stays on
-   `wt/refactor4-umd-tests` under `/home/pepe/nvdriver-wt/refactor4-umd-tests`.
+   `wt/refactor4-umd-tests` under `/home/pepe/nvdriver-wt/refactor4-umd-tests`;
+   never stash/gc/prune; no push during R4 work.
 
 ## 8. OPEN items and risks
 
@@ -832,13 +892,21 @@ General conflict rules:
   (b) registered test portions inherit the facade fuzz/differential
   classification independent of chunk stem. The compose base must include
   `f3af97bb`; R4 never edits the coverage tool or baseline.
-- **OPEN (B pre-compose):** STEP 2 base SHA from A after FIX-2, ESC-A,
-  IMPL-2, hygiene, registry `c799db14`, coverage-tool fix `f3af97bb` and
-  other compose gates land; the 400-line CPL scope and `include!` mechanism
-  were accepted by B (CPL >=400 stays in scope).
+- **OPEN (awaiting R3 rebase tip):** official base is
+  `5c49ec5b8b3f47e7f320d38bb1bd602464818dad` / tree
+  `726b60bcb474ed0cd9f7046d2b1cefcfd4eb79f7`; R4 has re-baselined this plan
+  inventory against it (§1.2) and now waits for A to forward REFACTOR-3's
+  rebased registry tip on `5c49ec5b`, then rebases
+  `wt/refactor4-umd-tests` onto that tip before STEP 2. The 400-line CPL
+  scope and `include!` mechanism were accepted by B (CPL >=400 stays in
+  scope).
 - **Formatting caveat:** `cargo fmt --check` does not inspect `include!`
   chunks; direct `rustfmt --check` over the chunk list is mandatory at every
-  commit that touches test chunks.
+  commit that touches test chunks. Heavy commands use
+  `TMPDIR=/home/pepe/.cache/tmp-gate flock ~/.cache/nvdriver-heavy.lock ...`.
+- **No per-lane doc regen:** per A's STEP-2 instruction, R4 does not regenerate
+  generated docs; Helper 1 performs the single generator-only regen at
+  landing, and R4 reports expected generated-doc line-ref impact.
 - **Line-range churn:** composition of pre-refactor lanes changes line
   numbers; STEP 2 re-measures boundaries before each move and records any
   drift, never assuming stale ranges.
